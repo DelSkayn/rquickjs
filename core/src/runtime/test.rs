@@ -12,7 +12,7 @@
 
 use std::{
     future::{pending, poll_fn, Future},
-    pin::Pin,
+    pin::{pin, Pin},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -81,7 +81,7 @@ fn drive_wakes_after_async_with_completes() {
         let (rt, ctx) = setup_runtime().await;
         let (release, mut completed) = setup_background(&ctx).await;
         let driver_wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
         assert!(driver_wakes.poll(driver.as_mut()).is_pending());
 
         let caller_wakes = Arc::new(WakeProbe::default());
@@ -116,7 +116,7 @@ fn drive_wakes_after_synchronous_call() {
         let (rt, ctx) = setup_runtime().await;
         let (release, mut completed) = setup_background(&ctx).await;
         let wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
         assert!(wakes.poll(driver.as_mut()).is_pending());
 
         let caller_wakes = Arc::new(WakeProbe::default());
@@ -144,8 +144,8 @@ fn all_drivers_wake_when_existing_work_becomes_ready() {
         let (release, mut completed) = setup_background(&ctx).await;
         let first_wakes = Arc::new(WakeProbe::default());
         let second_wakes = Arc::new(WakeProbe::default());
-        let mut first = Box::pin(rt.drive());
-        let mut second = Box::pin(rt.drive());
+        let mut first = pin!(rt.drive());
+        let mut second = pin!(rt.drive());
         assert!(first_wakes.poll(first.as_mut()).is_pending());
         assert!(second_wakes.poll(second.as_mut()).is_pending());
         first_wakes.reset();
@@ -171,7 +171,7 @@ fn pending_caller_wakes_after_another_caller_completes() {
         let (_rt, ctx) = setup_runtime().await;
         let (release, mut completed) = setup_background(&ctx).await;
         let first_wakes = Arc::new(WakeProbe::default());
-        let mut first = Box::pin(ctx.async_with(async |_ctx| pending::<()>().await));
+        let mut first = pin!(ctx.async_with(async |_ctx| pending::<()>().await));
         assert!(first_wakes.poll(first.as_mut()).is_pending());
 
         let second_wakes = Arc::new(WakeProbe::default());
@@ -204,7 +204,7 @@ fn drive_wakes_after_pending_caller_is_cancelled() {
         let (rt, ctx) = setup_runtime().await;
         let (release, mut completed) = setup_background(&ctx).await;
         let driver_wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
         assert!(driver_wakes.poll(driver.as_mut()).is_pending());
 
         let caller_wakes = Arc::new(WakeProbe::default());
@@ -232,7 +232,7 @@ fn pending_caller_wakes_after_another_caller_is_cancelled() {
         let (release, mut completed) = setup_background(&ctx).await;
         let first_wakes = Arc::new(WakeProbe::default());
         let second_wakes = Arc::new(WakeProbe::default());
-        let mut first = Box::pin(ctx.async_with(async |_ctx| pending::<()>().await));
+        let mut first = pin!(ctx.async_with(async |_ctx| pending::<()>().await));
         let mut second = Box::pin(ctx.async_with(async |_ctx| pending::<()>().await));
         assert!(first_wakes.poll(first.as_mut()).is_pending());
         assert!(second_wakes.poll(second.as_mut()).is_pending());
@@ -258,7 +258,7 @@ fn earlier_driver_wakes_after_latest_driver_is_cancelled() {
         let (release, mut completed) = setup_background(&ctx).await;
         let first_wakes = Arc::new(WakeProbe::default());
         let second_wakes = Arc::new(WakeProbe::default());
-        let mut first = Box::pin(rt.drive());
+        let mut first = pin!(rt.drive());
         let mut second = Box::pin(rt.drive());
         assert!(first_wakes.poll(first.as_mut()).is_pending());
         assert!(second_wakes.poll(second.as_mut()).is_pending());
@@ -283,7 +283,7 @@ fn drive_processes_work_ready_before_registration() {
         let (rt, ctx) = setup_runtime().await;
         let (release, mut completed) = setup_background(&ctx).await;
         let wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
 
         // First poll the background task so releasing it actually enqueues a wake.
         let caller_wakes = Arc::new(WakeProbe::default());
@@ -305,7 +305,7 @@ fn drive_wakes_for_work_ready_after_registration() {
         let (rt, ctx) = setup_runtime().await;
         let (release, mut completed) = setup_background(&ctx).await;
         let wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
         assert!(wakes.poll(driver.as_mut()).is_pending());
         wakes.reset();
 
@@ -345,7 +345,7 @@ fn wake_during_task_poll_is_not_lost() {
         })
         .await;
         let wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
         assert!(wakes.poll(driver.as_mut()).is_pending());
 
         // Completion in this poll or a notification to poll again are both valid.
@@ -366,7 +366,7 @@ fn driver_registration_updates_to_its_latest_waker() {
         let (release, mut completed) = setup_background(&ctx).await;
         let old_wakes = Arc::new(WakeProbe::default());
         let new_wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
         assert!(old_wakes.poll(driver.as_mut()).is_pending());
         assert!(new_wakes.poll(driver.as_mut()).is_pending());
         old_wakes.reset();
@@ -396,7 +396,7 @@ fn caller_registration_updates_to_its_latest_waker() {
         let (release, mut completed) = setup_background(&ctx).await;
         let old_wakes = Arc::new(WakeProbe::default());
         let new_wakes = Arc::new(WakeProbe::default());
-        let mut call = Box::pin(ctx.async_with(async |_ctx| pending::<()>().await));
+        let mut call = pin!(ctx.async_with(async |_ctx| pending::<()>().await));
         assert!(old_wakes.poll(call.as_mut()).is_pending());
         assert!(new_wakes.poll(call.as_mut()).is_pending());
         old_wakes.reset();
@@ -425,8 +425,8 @@ fn spawning_work_notifies_all_idle_drivers() {
         let (rt, ctx) = setup_runtime().await;
         let first_wakes = Arc::new(WakeProbe::default());
         let second_wakes = Arc::new(WakeProbe::default());
-        let mut first = Box::pin(rt.drive());
-        let mut second = Box::pin(rt.drive());
+        let mut first = pin!(rt.drive());
+        let mut second = pin!(rt.drive());
         assert!(first_wakes.poll(first.as_mut()).is_pending());
         assert!(second_wakes.poll(second.as_mut()).is_pending());
         first_wakes.reset();
@@ -498,8 +498,8 @@ fn updating_a_caller_waker_preserves_other_registrations() {
         let peer_wakes = Arc::new(WakeProbe::default());
         let old_wakes = Arc::new(WakeProbe::default());
         let new_wakes = Arc::new(WakeProbe::default());
-        let mut peer = Box::pin(ctx.async_with(async |_ctx| pending::<()>().await));
-        let mut call = Box::pin(ctx.async_with(async |_ctx| pending::<()>().await));
+        let mut peer = pin!(ctx.async_with(async |_ctx| pending::<()>().await));
+        let mut call = pin!(ctx.async_with(async |_ctx| pending::<()>().await));
         assert!(peer_wakes.poll(peer.as_mut()).is_pending());
         assert!(old_wakes.poll(call.as_mut()).is_pending());
         assert!(new_wakes.poll(call.as_mut()).is_pending());
@@ -568,9 +568,9 @@ fn idle_pollers_do_not_wake_each_other() {
         let first_wakes = Arc::new(WakeProbe::default());
         let second_wakes = Arc::new(WakeProbe::default());
         let caller_wakes = Arc::new(WakeProbe::default());
-        let mut first = Box::pin(rt.drive());
-        let mut second = Box::pin(rt.drive());
-        let mut call = Box::pin(ctx.async_with(async |_ctx| pending::<()>().await));
+        let mut first = pin!(rt.drive());
+        let mut second = pin!(rt.drive());
+        let mut call = pin!(ctx.async_with(async |_ctx| pending::<()>().await));
 
         for _ in 0..16 {
             assert!(first_wakes.poll(first.as_mut()).is_pending());
@@ -598,7 +598,7 @@ fn repeated_driver_polls_do_not_accumulate_waker_references() {
     block_on(async {
         let (rt, _ctx) = setup_runtime().await;
         let wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
         assert!(wakes.poll(driver.as_mut()).is_pending());
         let references = Arc::strong_count(&wakes);
 
@@ -669,7 +669,7 @@ fn driver_waker_updates_while_waiting_for_runtime_lock() {
         assert!(old_wakes.poll(driver.as_mut()).is_pending());
 
         let idle_wakes = Arc::new(WakeProbe::default());
-        let mut idle = Box::pin(rt.idle());
+        let mut idle = pin!(rt.idle());
         assert!(idle_wakes.poll(idle.as_mut()).is_pending());
         assert!(new_wakes.poll(driver.as_mut()).is_pending());
         old_wakes.reset();
@@ -696,7 +696,7 @@ fn errored_driver_releases_its_waker_and_can_resume() {
         let (rt, ctx) = setup_runtime().await;
         let (release, mut completed) = setup_background(&ctx).await;
         let wakes = Arc::new(WakeProbe::default());
-        let mut driver = Box::pin(rt.drive());
+        let mut driver = pin!(rt.drive());
         assert!(wakes.poll(driver.as_mut()).is_pending());
         ctx.with(|ctx| {
             ctx.eval::<(), _>("queueMicrotask(() => { throw new Error('failed job'); })")
@@ -723,7 +723,7 @@ fn errored_caller_releases_its_waker_registration() {
         let (_rt, ctx) = setup_runtime().await;
         let (_release, _completed) = setup_background(&ctx).await;
         let wakes = Arc::new(WakeProbe::default());
-        let mut call = Box::pin(ctx.async_with(async |ctx| {
+        let mut call = pin!(ctx.async_with(async |ctx| {
             ctx.eval::<(), _>("queueMicrotask(() => { throw new Error('failed job'); })")
                 .unwrap();
             pending::<()>().await;
@@ -745,7 +745,7 @@ fn cancelled_idle_releases_its_waker_and_runtime_lock() {
         assert!(wakes.poll(idle.as_mut()).is_pending());
         drop(idle);
         assert_eq!(Arc::strong_count(&wakes), 1);
-        let mut access = Box::pin(ctx.with(|_| ()));
+        let mut access = pin!(ctx.with(|_| ()));
         assert!(wakes.poll(access.as_mut()).is_ready());
     });
 }
@@ -758,7 +758,7 @@ fn completed_idle_releases_its_waker_and_runtime_lock() {
         let (rt, ctx) = setup_runtime().await;
         let (release, mut completed) = setup_background(&ctx).await;
         let wakes = Arc::new(WakeProbe::default());
-        let mut idle = Box::pin(rt.idle());
+        let mut idle = pin!(rt.idle());
         assert!(wakes.poll(idle.as_mut()).is_pending());
         wakes.reset();
         release.send(()).unwrap();
@@ -766,7 +766,7 @@ fn completed_idle_releases_its_waker_and_runtime_lock() {
         assert!(matches!(wakes.poll(idle.as_mut()), Poll::Ready(Ok(()))));
         assert_eq!(completed.try_recv().unwrap(), Some(()));
         assert_eq!(Arc::strong_count(&wakes), 1);
-        let mut access = Box::pin(ctx.with(|_| ()));
+        let mut access = pin!(ctx.with(|_| ()));
         assert!(wakes.poll(access.as_mut()).is_ready());
     });
 }
@@ -781,7 +781,7 @@ fn completed_callers_release_their_waker_registrations() {
         let (_release, _completed) = setup_background(&ctx).await;
         let wakes = Arc::new(WakeProbe::default());
         let (release, waiting) = oneshot::channel::<()>();
-        let mut call = Box::pin(ctx.async_with(async move |_ctx| waiting.await.unwrap()));
+        let mut call = pin!(ctx.async_with(async move |_ctx| waiting.await.unwrap()));
         assert!(wakes.poll(call.as_mut()).is_pending());
         release.send(()).unwrap();
         assert!(matches!(wakes.poll(call.as_mut()), Poll::Ready(Ok(()))));
