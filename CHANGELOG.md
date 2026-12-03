@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed background async tasks stalling when concurrent callers completed or were cancelled after replacing the runtime driver's waker.
+
 ### Security
 
 ## [0.15.0] - 2026-11-27
