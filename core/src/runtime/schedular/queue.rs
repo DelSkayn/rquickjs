@@ -1,3 +1,4 @@
+use alloc::sync::Arc;
 use core::{
     cell::Cell,
     pin::Pin,
@@ -5,7 +6,9 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use super::atomic_waker::AtomicWaker;
+use event_listener::Event;
+
+use super::Listener;
 
 pub struct NodeHeader {
     next: AtomicPtr<NodeHeader>,
@@ -20,7 +23,7 @@ impl NodeHeader {
 }
 
 pub struct Queue {
-    waker: AtomicWaker,
+    event: Arc<Event>,
     head: AtomicPtr<NodeHeader>,
     tail: Cell<*const NodeHeader>,
     stub: NodeHeader,
@@ -41,7 +44,7 @@ pub enum Pop {
 impl Queue {
     pub fn new() -> Self {
         Queue {
-            waker: AtomicWaker::new(),
+            event: Arc::new(Event::new()),
             head: AtomicPtr::new(ptr::null_mut()),
             tail: Cell::new(ptr::null_mut()),
             stub: NodeHeader {
@@ -50,8 +53,12 @@ impl Queue {
         }
     }
 
-    pub fn waker(&self) -> &AtomicWaker {
-        &self.waker
+    pub fn listen(&self) -> Listener {
+        Listener::new(self.event.clone())
+    }
+
+    pub fn wake(&self) {
+        self.event.notify(usize::MAX);
     }
 
     pub unsafe fn init(self: Pin<&Self>) {

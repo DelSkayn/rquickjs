@@ -44,7 +44,7 @@ unsafe fn schedular_wake(ptr: *const ()) {
     Pin::new_unchecked(&*queue).push(ErasedTask::into_ptr(task).as_node_ptr());
 
     // wake up the schedular.
-    queue.waker().wake()
+    queue.wake();
 }
 
 unsafe fn schedular_wake_ref(ptr: *const ()) {

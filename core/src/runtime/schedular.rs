@@ -8,7 +8,7 @@ use core::{
     task::{Context, Poll},
 };
 
-mod atomic_waker;
+mod listener;
 mod queue;
 mod task;
 mod vtable;
@@ -20,6 +20,7 @@ use crate::{
 };
 use queue::Queue;
 
+pub(crate) use self::listener::Listener;
 use self::task::ErasedTaskPtr;
 
 #[derive(Debug)]
@@ -61,6 +62,10 @@ impl Schedular {
         self.all_next.get().is_none()
     }
 
+    pub fn listen(&self) -> Listener {
+        self.should_poll.listen()
+    }
+
     /// # Safety
     /// This function erases any lifetime associated with the future.
     /// Caller must ensure that either the future completes or is dropped before the lifetime
@@ -83,6 +88,7 @@ impl Schedular {
         let task_ptr = ErasedTask::into_ptr(task);
         Pin::new_unchecked(&*self.should_poll).push(task_ptr.as_node_ptr());
         self.len.set(self.len.get() + 1);
+        self.should_poll.wake();
     }
 
     /// Add a new task to the all task list.
@@ -141,8 +147,6 @@ impl Schedular {
             // No tasks, nothing to be done.
             return SchedularPoll::Empty;
         }
-
-        self.should_poll.waker().register(cx.waker());
 
         let mut iteration = 0;
         let mut yielded = 0;
