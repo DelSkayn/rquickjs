@@ -37,6 +37,18 @@ pub enum SchedularPoll {
 
 pub struct Schedular {
     len: Cell<usize>,
+    /// Whether a spawn notification was sent since the last scheduler poll.
+    ///
+    /// Spawning is frequent, and notifying the listener list on every spawn is
+    /// expensive. Only the first spawn since `poll` must notify: later spawns in
+    /// that batch were published to every listener that already existed.
+    ///
+    /// A poller that registers afterward missed that notification. Before returning
+    /// `Pending` on scheduler progress, it must acquire the runtime lock and poll
+    /// this scheduler, which clears the flag and starts a new batch. If it is still
+    /// waiting for the lock, the lock wakes it instead. External task wakes do not
+    /// use this batch because they do not hold the runtime lock.
+    spawn_notified: Cell<bool>,
     should_poll: Arc<Queue>,
     all_next: Cell<Option<ErasedTaskPtr>>,
     all_prev: Cell<Option<ErasedTaskPtr>>,
@@ -51,6 +63,7 @@ impl Schedular {
         }
         Schedular {
             len: Cell::new(0),
+            spawn_notified: Cell::new(false),
             should_poll: queue,
             all_prev: Cell::new(None),
             all_next: Cell::new(None),
@@ -88,7 +101,10 @@ impl Schedular {
         let task_ptr = ErasedTask::into_ptr(task);
         Pin::new_unchecked(&*self.should_poll).push(task_ptr.as_node_ptr());
         self.len.set(self.len.get() + 1);
-        self.should_poll.wake();
+        if !self.spawn_notified.get() {
+            self.should_poll.wake();
+            self.spawn_notified.set(true);
+        }
     }
 
     /// Add a new task to the all task list.
@@ -143,6 +159,9 @@ impl Schedular {
         // waker. When a waker is cloned it also increments the arc count. If the waker is then
         // woken up the count is transfered back to the should_poll list.
 
+        // Clear even when empty: this poller can replace its listener and sleep,
+        // so the next first spawn must notify it again.
+        self.spawn_notified.set(false);
         if self.is_empty() {
             // No tasks, nothing to be done.
             return SchedularPoll::Empty;
