@@ -13,6 +13,8 @@ mod r#async;
 pub(crate) mod schedular;
 #[cfg(feature = "futures")]
 mod spawner;
+#[cfg(all(test, feature = "futures"))]
+mod test;
 #[cfg(feature = "futures")]
 pub use spawner::DriveFuture;
 
