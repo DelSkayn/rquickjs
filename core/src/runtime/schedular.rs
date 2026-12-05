@@ -1,14 +1,14 @@
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 use core::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     future::Future,
     mem::offset_of,
     pin::Pin,
     sync::atomic::Ordering,
-    task::{Context, Poll},
+    task::Context,
 };
 
-mod atomic_waker;
+mod notify;
 mod queue;
 mod task;
 mod vtable;
@@ -20,6 +20,7 @@ use crate::{
 };
 use queue::Queue;
 
+pub(crate) use self::notify::Listener;
 use self::task::ErasedTaskPtr;
 
 #[derive(Debug)]
@@ -34,9 +35,24 @@ pub enum SchedularPoll {
     PendingProgress,
 }
 
+enum Next {
+    Task(ErasedTaskPtr),
+    Empty,
+    Inconsistent,
+}
+
+/// Runs futures spawned inside the runtime.
+///
+/// Everything except `ready` is only touched while the runtime lock is held, so it uses plain
+/// cells. `ready` is the one structure task wakers reach from other threads.
 pub struct Schedular {
     len: Cell<usize>,
-    should_poll: Arc<Queue>,
+    /// Tasks spawned since the last poll. Spawning requires the runtime lock, so new tasks skip
+    /// the cross-thread queue. Entries do not own a reference: the all-list keeps them alive.
+    /// Popped last-in first-out, so a freshly spawned child runs while it is still in cache.
+    spawned: RefCell<Vec<ErasedTaskPtr>>,
+    /// Tasks re-queued by their waker. Each entry owns a reference to its task.
+    ready: Arc<Queue>,
     all_next: Cell<Option<ErasedTaskPtr>>,
     all_prev: Cell<Option<ErasedTaskPtr>>,
 }
@@ -50,7 +66,8 @@ impl Schedular {
         }
         Schedular {
             len: Cell::new(0),
-            should_poll: queue,
+            spawned: RefCell::new(Vec::new()),
+            ready: queue,
             all_prev: Cell::new(None),
             all_next: Cell::new(None),
         }
@@ -61,6 +78,11 @@ impl Schedular {
         self.all_next.get().is_none()
     }
 
+    /// Returns a registration that is notified whenever a task becomes ready to poll.
+    pub fn listen(&self) -> Listener {
+        self.ready.listen()
+    }
+
     /// # Safety
     /// This function erases any lifetime associated with the future.
     /// Caller must ensure that either the future completes or is dropped before the lifetime
@@ -68,26 +90,24 @@ impl Schedular {
     where
         F: Future<Output = ()>,
     {
-        let queue = Arc::downgrade(&self.should_poll);
+        let queue = Arc::downgrade(&self.ready);
 
         // These should always be the same as task has a repr(C);
         assert_eq!(offset_of!(Task<F>, head), offset_of!(Task<u8>, head));
         assert_eq!(offset_of!(Task<F>, body), offset_of!(Task<u8>, body));
 
-        let task = Arc::new(Task::new(queue, f));
-
-        // One count for the all list and one for the should_poll list.
-        let task = ErasedTask::new(task);
-        self.push_task_to_all(task.clone());
-
-        let task_ptr = ErasedTask::into_ptr(task);
-        Pin::new_unchecked(&*self.should_poll).push(task_ptr.as_node_ptr());
+        // The task starts out marked as queued, so wakes before its first poll are no-ops.
+        let task = ErasedTask::new(Arc::new(Task::new(queue, f)));
+        let task = self.push_task_to_all(task);
+        self.spawned.borrow_mut().push(task);
         self.len.set(self.len.get() + 1);
+
+        self.ready.notify();
     }
 
     /// Add a new task to the all task list.
     /// The all task list owns a reference to the task while it is in the list.
-    unsafe fn push_task_to_all(&self, task: ErasedTask) {
+    unsafe fn push_task_to_all(&self, task: ErasedTask) -> ErasedTaskPtr {
         let task = ErasedTask::into_ptr(task);
 
         task.body().next.set(self.all_next.get());
@@ -99,11 +119,13 @@ impl Schedular {
         if self.all_prev.get().is_none() {
             self.all_prev.set(Some(task));
         }
+        task
     }
 
     /// Removes the task from the all task list.
     /// Dropping the ownership the list has.
     unsafe fn pop_task_all(&self, task: ErasedTaskPtr) {
+        // Leave the task marked as queued for good so its wakers never enqueue it again.
         task.body().queued.store(true, Ordering::Release);
         if !task.body().done.replace(true) {
             task.task_drop();
@@ -127,84 +149,66 @@ impl Schedular {
         self.len.set(self.len.get() - 1);
     }
 
-    pub unsafe fn poll(&self, cx: &mut Context) -> SchedularPoll {
-        // A task it's ownership is shared among a number of different places.
-        // - The all-task list
-        // - One or multiple wakers
-        // - The should_poll list if scheduled.
-        //
-        // When a task is retrieved from the should_poll list we transfer it's arc count to a
-        // waker. When a waker is cloned it also increments the arc count. If the waker is then
-        // woken up the count is transfered back to the should_poll list.
+    /// Returns the next task to poll, preferring newly spawned tasks.
+    ///
+    /// A returned task is not done, so the all-list keeps it alive.
+    unsafe fn next_task(&self) -> Next {
+        if let Some(task) = self.spawned.borrow_mut().pop() {
+            return Next::Task(task);
+        }
+        loop {
+            let node = match Pin::new_unchecked(&*self.ready).pop() {
+                queue::Pop::Empty => return Next::Empty,
+                queue::Pop::Inconsistant => return Next::Inconsistent,
+                queue::Pop::Value(x) => x,
+            };
+            // Take back the reference the waker handed to the queue. A task that finished after
+            // it was queued is only kept alive by that reference, so dropping it frees the task.
+            let task = ErasedTask::from_ptr(ErasedTaskPtr::from_nonnull(node.cast()));
+            if !task.body().done.get() {
+                return Next::Task(ErasedTask::as_ptr(&task));
+            }
+        }
+    }
 
+    pub unsafe fn poll(&self, cx: &mut Context) -> SchedularPoll {
         if self.is_empty() {
             // No tasks, nothing to be done.
             return SchedularPoll::Empty;
         }
 
-        self.should_poll.waker().register(cx.waker());
-
         let mut iteration = 0;
-        let mut yielded = 0;
 
         loop {
-            // Popped a task, ownership taken from the queue
-            let cur = match Pin::new_unchecked(&*self.should_poll).pop() {
-                queue::Pop::Empty => {
-                    if iteration > 0 {
-                        return SchedularPoll::PendingProgress;
-                    } else {
-                        return SchedularPoll::Pending;
-                    }
-                }
-                queue::Pop::Value(x) => x,
-                queue::Pop::Inconsistant => {
+            let task = match self.next_task() {
+                Next::Task(task) => task,
+                Next::Empty if iteration > 0 => return SchedularPoll::PendingProgress,
+                Next::Empty => return SchedularPoll::Pending,
+                Next::Inconsistent => {
+                    // A waker is midway through pushing; try again on the next poll.
                     cx.waker().wake_by_ref();
                     return SchedularPoll::ShouldYield;
                 }
             };
 
-            // Take ownership of the task from the schedular.
-            let cur_ptr = ErasedTaskPtr::from_nonnull(cur.cast());
-            let cur = ErasedTask::from_ptr(cur_ptr);
+            let prev = task.body().queued.swap(false, Ordering::AcqRel);
+            debug_assert!(prev);
 
-            if cur.body().done.get() {
-                continue;
-            }
-
-            let prev = cur.body().queued.swap(false, Ordering::AcqRel);
-            assert!(prev);
-
-            // wakers owns the arc count of cur now until the end of the scope.
-            // So we can use cur_ptr until the end of the scope waker is only dropped then.
-            let waker = waker::get(cur);
-            let mut ctx = Context::from_waker(&waker);
-
-            // if drive_task panics we still want to remove the task from the list.
-            // So handle it with a drop
-            let remove = Defer::new((), |_| self.pop_task_all(cur_ptr));
-
+            // If polling panics the task must still be removed from the list.
+            let remove = Defer::new((), |_| self.pop_task_all(task));
+            let waker = waker::borrow(task);
             iteration += 1;
 
-            match cur_ptr.task_drive(&mut ctx) {
-                Poll::Ready(_) => {
-                    // Nothing todo the defer will remove the task from the list.
-                }
-                Poll::Pending => {
-                    // don't remove task from the list.
-                    remove.take();
-
-                    // we had a pending and test if a yielded future immediatily queued itself
-                    // again.
-                    yielded += cur_ptr.body().queued.load(Ordering::Relaxed) as usize;
-
-                    // If we polled all the futures atleas once,
-                    // or more then one future immediatily queued itself after being polled,
-                    // yield back to the parent schedular.
-                    if yielded > 2 || iteration > self.len.get() {
-                        cx.waker().wake_by_ref();
-                        return SchedularPoll::ShouldYield;
-                    }
+            if task
+                .task_drive(&mut Context::from_waker(&waker))
+                .is_pending()
+            {
+                remove.take();
+                // Once every task had a turn, give the parent executor a chance to run. Tasks that
+                // woke themselves were pushed to the back of the queue and wait for the next round.
+                if iteration > self.len.get() {
+                    cx.waker().wake_by_ref();
+                    return SchedularPoll::ShouldYield;
                 }
             }
         }
@@ -212,13 +216,16 @@ impl Schedular {
 
     /// Remove all tasks from the list.
     pub fn clear(&self) {
+        // The spawned list does not own its tasks, so empty it before they are freed.
+        self.spawned.borrow_mut().clear();
+
         // Clear all pending futures from the all list
         while let Some(c) = self.all_next.get() {
             unsafe { self.pop_task_all(c) }
         }
 
         loop {
-            let cur = match unsafe { Pin::new_unchecked(&*self.should_poll).pop() } {
+            let cur = match unsafe { Pin::new_unchecked(&*self.ready).pop() } {
                 queue::Pop::Empty => break,
                 queue::Pop::Value(x) => x,
                 queue::Pop::Inconsistant => {

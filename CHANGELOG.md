@@ -13,11 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Spawned futures skip the cross-thread ready queue and are polled with a borrowed waker, making spawn-heavy workloads faster.
+
 ### Deprecated
 
 ### Removed
 
 ### Fixed
+
+- Scheduler wakeups are no longer lost when several futures drive the same `AsyncRuntime` (`drive()`, `idle()` and `async_with()`).
 
 ### Security
 
