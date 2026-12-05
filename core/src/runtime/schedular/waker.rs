@@ -1,4 +1,6 @@
+use alloc::sync::Arc;
 use core::{
+    mem::ManuallyDrop,
     pin::Pin,
     ptr::NonNull,
     sync::atomic::Ordering,
@@ -6,55 +8,51 @@ use core::{
 };
 
 use super::{
+    queue::Queue,
     task::{ErasedTask, ErasedTaskPtr},
     Task,
 };
 
-unsafe fn inner_clone(ptr: *const ()) {
-    let task_ptr = ptr.cast::<Task<()>>();
-    ErasedTaskPtr::from_nonnull(NonNull::new_unchecked(task_ptr as *mut Task<()>)).task_incr();
+unsafe fn task_ptr(ptr: *const ()) -> ErasedTaskPtr {
+    ErasedTaskPtr::from_nonnull(NonNull::new_unchecked(ptr as *mut Task<()>))
 }
 
 unsafe fn schedular_clone(ptr: *const ()) -> RawWaker {
-    inner_clone(ptr);
+    task_ptr(ptr).task_incr();
     RawWaker::new(ptr, &SCHEDULAR_WAKER_V_TABLE)
 }
 
-unsafe fn schedular_wake(ptr: *const ()) {
-    // We have ownership so take it.
-    let task = NonNull::new_unchecked(ptr as *mut ()).cast::<Task<()>>();
-    let task = ErasedTaskPtr::from_nonnull(task);
-    let task = ErasedTask::from_ptr(task);
-
-    if task
-        .body()
+/// Marks the task as queued and returns its queue, unless it already was queued or the
+/// scheduler is gone. The caller must then push one reference to the task onto the queue.
+unsafe fn claim(task: ErasedTaskPtr) -> Option<Arc<Queue>> {
+    task.body()
         .queued
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
+        .ok()?;
+    task.body().queue.upgrade()
+}
+
+unsafe fn schedular_wake(ptr: *const ()) {
+    // We own a reference: hand it to the queue, or drop it if the task needs no scheduling.
+    let task = ErasedTask::from_ptr(task_ptr(ptr));
+    if let Some(queue) = claim(ErasedTask::as_ptr(&task)) {
+        Pin::new_unchecked(&*queue).push(ErasedTask::into_ptr(task).as_node_ptr());
+        queue.notify();
     }
-
-    // retrieve the queue, if already dropped, just return as we don't need to awake anything.
-    let Some(queue) = task.body().queue.upgrade() else {
-        return;
-    };
-
-    // push to the que
-    Pin::new_unchecked(&*queue).push(ErasedTask::into_ptr(task).as_node_ptr());
-
-    // wake up the schedular.
-    queue.waker().wake()
 }
 
 unsafe fn schedular_wake_ref(ptr: *const ()) {
-    inner_clone(ptr);
-    schedular_wake(ptr)
+    // Only take a new reference once the queue actually needs one.
+    let task = task_ptr(ptr);
+    if let Some(queue) = claim(task) {
+        task.task_incr();
+        Pin::new_unchecked(&*queue).push(task.as_node_ptr());
+        queue.notify();
+    }
 }
 
 unsafe fn schedular_drop(ptr: *const ()) {
-    let task_ptr = (ptr as *mut ()).cast();
-    ErasedTaskPtr::from_nonnull(NonNull::new_unchecked(task_ptr)).task_decr();
+    task_ptr(ptr).task_decr();
 }
 
 static SCHEDULAR_WAKER_V_TABLE: RawWakerVTable = RawWakerVTable::new(
@@ -64,7 +62,14 @@ static SCHEDULAR_WAKER_V_TABLE: RawWakerVTable = RawWakerVTable::new(
     schedular_drop,
 );
 
-pub unsafe fn get(ptr: ErasedTask) -> Waker {
-    let ptr = ErasedTask::into_ptr(ptr).as_nonnull().as_ptr();
-    unsafe { Waker::from_raw(RawWaker::new(ptr.cast(), &SCHEDULAR_WAKER_V_TABLE)) }
+/// Creates a waker for `task` without taking a reference count. Cloning it takes one as usual.
+///
+/// # Safety
+/// The task must stay alive for as long as the returned waker is used.
+pub unsafe fn borrow(task: ErasedTaskPtr) -> ManuallyDrop<Waker> {
+    let ptr = task.as_nonnull().as_ptr();
+    // SAFETY: never dropped, so the reference count this waker does not own is never released.
+    ManuallyDrop::new(unsafe {
+        Waker::from_raw(RawWaker::new(ptr.cast(), &SCHEDULAR_WAKER_V_TABLE))
+    })
 }

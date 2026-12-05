@@ -1,3 +1,4 @@
+use alloc::sync::Arc;
 use core::{
     cell::Cell,
     pin::Pin,
@@ -5,7 +6,7 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use super::atomic_waker::AtomicWaker;
+use super::notify::{Listener, Notifier};
 
 pub struct NodeHeader {
     next: AtomicPtr<NodeHeader>,
@@ -20,7 +21,9 @@ impl NodeHeader {
 }
 
 pub struct Queue {
-    waker: AtomicWaker,
+    /// Wakes pollers when tasks become ready. Pollers come and go independently, so a single
+    /// waker slot is not enough: the latest one to register may finish and strand the others.
+    notifier: Arc<Notifier>,
     head: AtomicPtr<NodeHeader>,
     tail: Cell<*const NodeHeader>,
     stub: NodeHeader,
@@ -41,7 +44,7 @@ pub enum Pop {
 impl Queue {
     pub fn new() -> Self {
         Queue {
-            waker: AtomicWaker::new(),
+            notifier: Arc::new(Notifier::new()),
             head: AtomicPtr::new(ptr::null_mut()),
             tail: Cell::new(ptr::null_mut()),
             stub: NodeHeader {
@@ -50,8 +53,12 @@ impl Queue {
         }
     }
 
-    pub fn waker(&self) -> &AtomicWaker {
-        &self.waker
+    pub fn listen(&self) -> Listener {
+        Listener::new(self.notifier.clone())
+    }
+
+    pub fn notify(&self) {
+        self.notifier.notify();
     }
 
     pub unsafe fn init(self: Pin<&Self>) {

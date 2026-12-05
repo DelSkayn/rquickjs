@@ -265,18 +265,22 @@ impl AsyncRuntime {
         lock.runtime.update_stack_top();
         lock.runtime.drain_pending_free();
 
-        let f = ManualPoll::new(|cx| loop {
-            match lock.runtime.execute_pending_job() {
-                Ok(false) => {}
-                Ok(true) => continue,
-                Err(err) => return Poll::Ready(Err(err)),
-            }
+        let mut listener = lock.runtime.get_opaque().listen();
+        let f = ManualPoll::new(move |cx| {
+            listener.register(cx);
+            loop {
+                match lock.runtime.execute_pending_job() {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(err) => return Poll::Ready(Err(err)),
+                }
 
-            match lock.runtime.get_opaque().poll(cx) {
-                SchedularPoll::ShouldYield => return Poll::Pending,
-                SchedularPoll::Empty => return Poll::Ready(Ok(())),
-                SchedularPoll::Pending => return Poll::Pending,
-                SchedularPoll::PendingProgress => {}
+                match lock.runtime.get_opaque().poll(cx) {
+                    SchedularPoll::ShouldYield => return Poll::Pending,
+                    SchedularPoll::Empty => return Poll::Ready(Ok(())),
+                    SchedularPoll::Pending => return Poll::Pending,
+                    SchedularPoll::PendingProgress => {}
+                }
             }
         });
 

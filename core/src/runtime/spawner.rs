@@ -1,15 +1,14 @@
 use super::{
     job_error::JobError,
-    schedular::{Schedular, SchedularPoll},
+    schedular::{Listener, Schedular, SchedularPoll},
     AsyncWeakRuntime, InnerRuntime,
 };
 use crate::AsyncRuntime;
-use alloc::vec::Vec;
 use core::{
     future::Future,
     pin::Pin,
     result::Result as StdResult,
-    task::{ready, Context, Poll, Waker},
+    task::{ready, Context, Poll},
 };
 
 use async_lock::futures::LockArc;
@@ -17,14 +16,12 @@ use async_lock::futures::LockArc;
 /// A structure to hold futures spawned inside the runtime.
 pub struct Spawner {
     schedular: Schedular,
-    wakeup: Vec<Waker>,
 }
 
 impl Spawner {
     pub fn new() -> Self {
         Spawner {
             schedular: Schedular::new(),
-            wakeup: Vec::new(),
         }
     }
 
@@ -33,11 +30,10 @@ impl Spawner {
         F: Future<Output = ()>,
     {
         unsafe { self.schedular.push(f) };
-        self.wakeup.drain(..).for_each(Waker::wake);
     }
 
-    pub fn listen(&mut self, wake: Waker) {
-        self.wakeup.push(wake);
+    pub fn listen(&self) -> Listener {
+        self.schedular.listen()
     }
 
     pub fn is_empty(&mut self) -> bool {
@@ -61,6 +57,7 @@ enum DriveFutureState {
 pub struct DriveFuture {
     rt: AsyncWeakRuntime,
     state: DriveFutureState,
+    listener: Option<Listener>,
 }
 
 #[cfg(feature = "parallel")]
@@ -73,6 +70,7 @@ impl DriveFuture {
         Self {
             rt,
             state: DriveFutureState::Initial,
+            listener: None,
         }
     }
 }
@@ -83,10 +81,14 @@ impl Future for DriveFuture {
     fn poll(self: Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> Poll<Self::Output> {
         // Safety: We manually ensure that pinned values remained properly pinned.
         let this = unsafe { self.get_unchecked_mut() };
+        if let Some(listener) = &mut this.listener {
+            listener.register(cx);
+        }
         loop {
             let lock = match this.state {
                 DriveFutureState::Initial => {
                     let Some(_runtime) = this.rt.try_ref() else {
+                        this.listener = None;
                         return Poll::Ready(Ok(()));
                     };
 
@@ -113,7 +115,9 @@ impl Future for DriveFuture {
 
             lock.runtime.update_stack_top();
 
-            lock.runtime.get_opaque().listen(cx.waker().clone());
+            this.listener
+                .get_or_insert_with(|| lock.runtime.get_opaque().listen())
+                .register(cx);
 
             loop {
                 match lock.runtime.execute_pending_job() {
@@ -121,6 +125,7 @@ impl Future for DriveFuture {
                     Ok(false) => {}
                     Err(err) => {
                         this.state = DriveFutureState::Initial;
+                        this.listener = None;
                         return Poll::Ready(Err(err));
                     }
                 }
