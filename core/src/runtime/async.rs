@@ -211,7 +211,7 @@ impl AsyncRuntime {
 
     /// Set a limit on the max size of stack the runtime will use.
     ///
-    /// The default values is 256x1024 bytes.
+    /// The default values is 256x1024 bytes. Limits above 16 MiB are clamped to 16 MiB.
     pub async fn set_max_stack_size(&self, limit: usize) {
         unsafe {
             self.inner.lock().await.runtime.set_max_stack_size(limit);
