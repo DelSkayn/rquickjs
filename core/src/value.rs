@@ -76,7 +76,7 @@ impl<'js> Hash for Value<'js> {
 impl<'js> Clone for Value<'js> {
     fn clone(&self) -> Self {
         let ctx = self.ctx.clone();
-        let value = unsafe { qjs::JS_DupValue(ctx.as_ptr(), self.value) };
+        let value = unsafe { qjs::JS_DupValueInline(self.value) };
         Self { ctx, value }
     }
 }
@@ -84,7 +84,7 @@ impl<'js> Clone for Value<'js> {
 impl<'js> Drop for Value<'js> {
     fn drop(&mut self) {
         unsafe {
-            qjs::JS_FreeValue(self.ctx.as_ptr(), self.value);
+            qjs::JS_FreeValueInline(self.ctx.as_ptr(), self.value);
         }
     }
 }
@@ -140,7 +140,7 @@ impl<'js> Value<'js> {
 
     #[inline]
     pub(crate) unsafe fn from_js_value_const(ctx: Ctx<'js>, value: qjs::JSValueConst) -> Self {
-        let value = qjs::JS_DupValue(ctx.as_ptr(), value);
+        let value = qjs::JS_DupValueInline(value);
         Self { ctx, value }
     }
 
@@ -152,7 +152,7 @@ impl<'js> Value<'js> {
     #[inline]
     pub(crate) fn into_js_value(self) -> qjs::JSValue {
         let value = self.value;
-        unsafe { qjs::JS_FreeContext(self.ctx.as_ptr()) };
+        unsafe { qjs::JS_FreeContextInline(self.ctx.as_ptr()) };
         mem::forget(self);
         value
     }
@@ -281,7 +281,7 @@ impl<'js> Value<'js> {
     #[allow(unused)]
     #[inline]
     pub(crate) fn new_ptr_const(ctx: Ctx<'js>, tag: qjs::c_int, ptr: *mut qjs::c_void) -> Self {
-        let value = unsafe { qjs::JS_DupValue(ctx.as_ptr(), qjs::JS_MKPTR(tag, ptr)) };
+        let value = unsafe { qjs::JS_DupValueInline(qjs::JS_MKPTR(tag, ptr)) };
         Self { ctx, value }
     }
 

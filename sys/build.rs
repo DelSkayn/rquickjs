@@ -233,6 +233,7 @@ fn main() {
             .expect("Unable to copy source; try 'git submodule update --init'");
     }
     fs::copy("quickjs.bind.h", out_dir.join("quickjs.bind.h")).expect("Unable to copy source");
+    assert_ref_count_layout(&out_dir.join("quickjs.c"));
 
     if target_os == "wasi" && !matches!(env::var("RQUICKJS_SYS_NO_WASI_SDK").as_deref(), Ok("1")) {
         let wasi_sdk_path = get_wasi_sdk_path();
@@ -430,4 +431,22 @@ where
         let dest_file = format!("{}.rs", env::var("TARGET").unwrap());
         fs::copy(&bindings_file, dest_dir.join(dest_file)).unwrap();
     }
+}
+
+/// `src/inlines/common.rs` updates reference counts without calling into C, which relies on
+/// where QuickJS keeps `ref_count`. Fail the build rather than corrupt memory if that moves.
+fn assert_ref_count_layout(quickjs_c: &Path) {
+    use std::io::Write;
+
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(quickjs_c)
+        .expect("Unable to open quickjs.c");
+    file.write_all(
+        b"\n_Static_assert(offsetof(JSMallocBlockHeader, user_data) - \
+          offsetof(JSMallocBlockHeader, ref_count) == 4 && \
+          sizeof(((JSMallocBlockHeader *)0)->ref_count) == sizeof(int), \
+          \"ref_count moved: update JS_REF_COUNT_OFFSET in rquickjs-sys src/inlines/common.rs\");\n",
+    )
+    .expect("Unable to write quickjs.c");
 }
