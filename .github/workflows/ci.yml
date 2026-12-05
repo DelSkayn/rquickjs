@@ -27,7 +27,9 @@ jobs:
           toolchain: stable
           components: rustfmt
       - name: Format
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path benches/Cargo.toml -- --check
 
   doc:
     runs-on: ubuntu-latest
@@ -412,3 +414,78 @@ jobs:
           else
             cargo test ${{ matrix.optimization && '--release' || '' }} --all --target ${{ matrix.target }} --no-default-features --features ${{ matrix.features }}
           fi
+
+  benchmarks:
+    name: Benchmarks / ${{ matrix.label }}
+    needs:
+      - format
+      - doc
+      - check
+      - msrv
+      - coverage
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: futures
+            features: ""
+          - label: parallel
+            features: parallel
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+          submodules: true
+
+      - name: Checkout master
+        uses: actions/checkout@v7
+        with:
+          ref: master
+          path: baseline
+          persist-credentials: false
+          submodules: true
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+          cache: false
+
+      - name: Install comparison tool
+        run: cargo install critcmp --locked --version 0.1.8
+
+      - name: Compare benchmarks
+        env:
+          BENCHMARK_FEATURES: ${{ matrix.features }}
+        run: bash candidate/scripts/compare-benchmarks.sh baseline candidate output "$BENCHMARK_FEATURES"
+
+      - name: Publish summary
+        if: success()
+        run: cat output/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload measurements
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmarks-${{ matrix.label }}
+          if-no-files-found: warn
+          path: |
+            output/criterion/
+            output/*.json
+            output/*.jsonl
+            output/*.tsv
+            output/*.log
+            output/comparison.txt
+            output/summary.md
