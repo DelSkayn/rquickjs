@@ -88,7 +88,7 @@ pub struct Ctx<'js> {
 
 impl<'js> Clone for Ctx<'js> {
     fn clone(&self) -> Self {
-        unsafe { qjs::JS_DupContext(self.ctx.as_ptr()) };
+        unsafe { qjs::JS_DupContextInline(self.ctx.as_ptr()) };
         Ctx {
             ctx: self.ctx,
             _marker: self._marker,
@@ -98,7 +98,7 @@ impl<'js> Clone for Ctx<'js> {
 
 impl<'js> Drop for Ctx<'js> {
     fn drop(&mut self) {
-        unsafe { qjs::JS_FreeContext(self.ctx.as_ptr()) };
+        unsafe { qjs::JS_FreeContextInline(self.ctx.as_ptr()) };
     }
 }
 
@@ -110,7 +110,7 @@ impl<'js> Ctx<'js> {
     }
 
     pub(crate) unsafe fn from_ptr(ctx: *mut qjs::JSContext) -> Self {
-        unsafe { qjs::JS_DupContext(ctx) };
+        unsafe { qjs::JS_DupContextInline(ctx) };
         let ctx = NonNull::new_unchecked(ctx);
         Ctx {
             ctx,
@@ -119,7 +119,7 @@ impl<'js> Ctx<'js> {
     }
 
     pub(crate) unsafe fn new(ctx: &'js Context) -> Self {
-        unsafe { qjs::JS_DupContext(ctx.0.ctx().as_ptr()) };
+        unsafe { qjs::JS_DupContextInline(ctx.0.ctx().as_ptr()) };
         Ctx {
             ctx: ctx.0.ctx(),
             _marker: Invariant::new(),
@@ -128,7 +128,7 @@ impl<'js> Ctx<'js> {
 
     #[cfg(feature = "futures")]
     pub(crate) unsafe fn new_async(ctx: &'js AsyncContext) -> Self {
-        unsafe { qjs::JS_DupContext(ctx.0.ctx().as_ptr()) };
+        unsafe { qjs::JS_DupContextInline(ctx.0.ctx().as_ptr()) };
         Ctx {
             ctx: ctx.0.ctx(),
             _marker: Invariant::new(),
@@ -445,7 +445,7 @@ impl<'js> Ctx<'js> {
     /// lifetime which can't be coerced to a lifetime outside the scope of the lock of to the
     /// lifetime of another runtime.
     pub unsafe fn from_raw_invariant(ctx: NonNull<qjs::JSContext>, inv: Invariant<'js>) -> Self {
-        unsafe { qjs::JS_DupContext(ctx.as_ptr()) };
+        unsafe { qjs::JS_DupContextInline(ctx.as_ptr()) };
         Ctx { ctx, _marker: inv }
     }
 
@@ -456,7 +456,7 @@ impl<'js> Ctx<'js> {
     /// lifetime which can't be coerced to a lifetime outside the scope of the lock of to the
     /// lifetime of another runtime.
     pub unsafe fn from_raw(ctx: NonNull<qjs::JSContext>) -> Self {
-        unsafe { qjs::JS_DupContext(ctx.as_ptr()) };
+        unsafe { qjs::JS_DupContextInline(ctx.as_ptr()) };
         Ctx {
             ctx,
             _marker: Invariant::new(),
