@@ -1,0 +1,24 @@
+[package]
+name = "rquickjs-benchmarks"
+version = "0.15.0"
+edition = "2021"
+rust-version = "1.87"
+license = "MIT"
+publish = false
+
+# Keep the suite portable to a baseline checkout without modifying its workspace.
+[workspace]
+
+[features]
+default = []
+parallel = ["rquickjs/parallel"]
+
+[dev-dependencies]
+criterion = { version = "0.8.2", features = ["html_reports"] }
+futures = "0.3"
+rquickjs = { path = "..", features = ["futures"] }
+
+[[bench]]
+name = "async_bench"
+path = "async_bench.rs"
+harness = false

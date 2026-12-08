@@ -3,6 +3,7 @@ name = "rquickjs"
 version = "0.15.0"
 authors = ["Mees Delzenne <mees.delzenne@gmail.com>", "K. <kayo@illumium.org>"]
 edition = "2021"
+autobenches = false
 rust-version = "1.87"
 license = "MIT"
 readme = "README.md"
