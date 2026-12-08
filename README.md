@@ -11,6 +11,40 @@ Its goal is to be an easy to use, and safe wrapper similar to the rlua library.
 **QuickJS** is a small and embeddable JavaScript engine. It supports the _ES2020_ specification including modules, asynchronous generators, proxies and BigInt.
 It optionally supports mathematical extensions such as big decimal floating point numbers (BigDecimal), big binary floating point numbers (BigFloat) and operator overloading.
 
+## Usage
+
+More complete programs live in [`examples/`](examples).
+
+```js
+function greet(name) {
+  return `Hello, ${name}! JavaScript here, running on ${platform()}.`;
+}
+```
+
+```rust
+use rquickjs::{function::Func, Context, Function, Result, Runtime};
+
+fn main() -> Result<()> {
+    let rt = Runtime::new()?;
+    let ctx = Context::full(&rt)?;
+
+    ctx.with(|ctx| {
+        let globals = ctx.globals();
+        globals.set("platform", Func::from(|| std::env::consts::OS))?;
+        ctx.eval::<(), _>(include_str!("script.js"))?;
+
+        let greet: Function = globals.get("greet")?;
+        let message: String = greet.call(("Rust",))?;
+        println!("{message}");
+        Ok(())
+    })
+}
+```
+
+```
+> Hello, Rust! JavaScript here, running on linux.
+```
+
 ## Main features of QuickJS
 
 - Small and easily embeddable: just a few C files, no external dependency, 210 KiB of x86 code for a simple hello world program.

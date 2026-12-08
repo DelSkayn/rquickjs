@@ -163,7 +163,7 @@ impl Runtime {
 
     /// Set a limit on the max size of stack the runtime will use.
     ///
-    /// The default values is 256x1024 bytes.
+    /// The default values is 256x1024 bytes. Limits above 16 MiB are clamped to 16 MiB.
     pub fn set_max_stack_size(&self, limit: usize) {
         unsafe {
             self.inner.lock().set_max_stack_size(limit);
@@ -235,6 +235,31 @@ mod test {
         rt.set_memory_limit(0xFFFF);
         rt.set_gc_threshold(0xFF);
         rt.run_gc();
+    }
+
+    // std threads are not available on wasm32-wasip1/wasip2.
+    #[cfg_attr(target_arch = "wasm32", ignore)]
+    #[test]
+    fn set_max_stack_size_above_cap_is_clamped() {
+        // 64 MiB of real stack, so the clamped 16 MiB limit is reached first.
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let rt = Runtime::new().unwrap();
+                rt.set_max_stack_size(32 << 20);
+                let ctx = crate::Context::full(&rt).unwrap();
+                ctx.with(|ctx| {
+                    let name = ctx
+                        .eval::<std::string::String, _>(
+                            "function f() { return f() + 1; } try { f() } catch (e) { e.name }",
+                        )
+                        .unwrap();
+                    assert_eq!(name, "RangeError");
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
