@@ -116,20 +116,18 @@ pub fn JS_NewFloat64(d: f64) -> JSValue {
     }
 }
 
-/// Bytes between `ref_count` and the start of every QuickJS allocation: it lives in the
-/// allocator's `JSMallocBlockHeader`. The build script asserts this against the C source.
-const JS_REF_COUNT_OFFSET: usize = 4;
-
+/// Mirrors `JS_RefCountPtr` from quickjs.h: the reference count of a reference-counted value or
+/// context is the `int` immediately before its pointer.
 #[inline(always)]
-unsafe fn js_ref_count(p: *mut c_void) -> *mut c_int {
-    p.cast::<u8>().sub(JS_REF_COUNT_OFFSET).cast()
+pub unsafe fn JS_RefCountPtr(p: *const c_void) -> *mut c_int {
+    p.cast::<c_int>().cast_mut().sub(1)
 }
 
 /// [`JS_DupValue`] without the call into C.
 #[inline]
 pub unsafe fn JS_DupValueInline(v: JSValueConst) -> JSValue {
     if JS_VALUE_HAS_REF_COUNT(v) {
-        *js_ref_count(JS_VALUE_GET_PTR(v)) += 1;
+        *JS_RefCountPtr(JS_VALUE_GET_PTR(v)) += 1;
     }
     v
 }
@@ -138,7 +136,7 @@ pub unsafe fn JS_DupValueInline(v: JSValueConst) -> JSValue {
 #[inline]
 pub unsafe fn JS_FreeValueInline(ctx: *mut JSContext, v: JSValue) {
     if JS_VALUE_HAS_REF_COUNT(v) {
-        let ref_count = js_ref_count(JS_VALUE_GET_PTR(v));
+        let ref_count = JS_RefCountPtr(JS_VALUE_GET_PTR(v));
         if *ref_count > 1 {
             *ref_count -= 1;
         } else {
@@ -150,14 +148,14 @@ pub unsafe fn JS_FreeValueInline(ctx: *mut JSContext, v: JSValue) {
 /// [`JS_DupContext`] without the call into C.
 #[inline]
 pub unsafe fn JS_DupContextInline(ctx: *mut JSContext) -> *mut JSContext {
-    *js_ref_count(ctx.cast()) += 1;
+    *JS_RefCountPtr(ctx.cast()) += 1;
     ctx
 }
 
 /// [`JS_FreeContext`] that only calls into C when the context has to be freed.
 #[inline]
 pub unsafe fn JS_FreeContextInline(ctx: *mut JSContext) {
-    let ref_count = js_ref_count(ctx.cast());
+    let ref_count = JS_RefCountPtr(ctx.cast());
     if *ref_count > 1 {
         *ref_count -= 1;
     } else {
