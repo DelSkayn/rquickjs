@@ -30,3 +30,11 @@ The following environment variables can be used to control which WASI SDK is usi
 - `WASI_SDK`: Path to the WASI SDK to use during the build. If unset, this crate will download it automatically instead.
 - `RQUICKJS_SYS_NO_WASI_SDK`: If set to `1`, this crate will not attempt to use the WASI SDK
   and instead the `CC`, `AR`, and `CFLAGS` environment variables must be appropriately set.
+
+When the `turbo` feature is enabled, the following environment variables configure how
+[QuickJS-Turbo](https://github.com/rowanellis-113/quickjs-turbo) is resolved:
+
+- `QUICKJS_TURBO_SDK_DIR`: Path to a local prebuilt QuickJS-Turbo SDK directory containing `lib/` and `include/`.
+- `QUICKJS_TURBO_SOURCE_DIR`: Path to a local QuickJS-Turbo source checkout to build with CMake + Ninja (PIC-enabled on Unix for `rquickjs-macro` compatibility).
+- `QUICKJS_TURBO_VERSION`: Release tag to download when neither path variable is set (defaults to a pinned release with SHA-256 verification).
+- `QUICKJS_TURBO_SHA256`: Optional SHA-256 hex digest to verify a custom `QUICKJS_TURBO_VERSION` archive.

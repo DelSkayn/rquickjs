@@ -244,6 +244,13 @@ impl AsyncRuntime {
         unsafe { self.inner.lock().await.runtime.memory_usage() }
     }
 
+    /// Query runtime diagnostics from the QuickJS-Turbo backend.
+    #[cfg(feature = "turbo")]
+    #[cfg_attr(feature = "doc-cfg", doc(cfg(feature = "turbo")))]
+    pub async fn turbo_info(&self) -> Option<crate::runtime::TurboInfo> {
+        unsafe { self.inner.lock().await.runtime.turbo_info() }
+    }
+
     /// Test for pending jobs
     ///
     /// Returns true when at least one job is pending.
@@ -650,5 +657,20 @@ mod test {
 
         fn assert_job_error_is_send<T: Send>() {}
         assert_job_error_is_send::<JobError>();
+    }
+
+    #[cfg(feature = "turbo")]
+    #[tokio::test]
+    async fn async_turbo_backend_is_active() {
+        let rt = AsyncRuntime::new().unwrap();
+        let info = rt
+            .turbo_info()
+            .await
+            .expect("QJS_GetTurboInfo should succeed");
+        assert!(!info.backend_name.is_empty());
+        if let Ok(expected) = std::env::var("QUICKJS_TURBO_EXPECT_BACKEND") {
+            assert_eq!(info.backend_name, expected);
+            assert!(info.native_vm_active);
+        }
     }
 }

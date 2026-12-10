@@ -620,9 +620,19 @@ mod test {
                     )
                     .catch(&ctx)
                     .unwrap();
-                let promise: Promise = func.call(()).catch(&ctx).unwrap();
-                let result = promise.into_future::<i32>().await;
-                assert!(result.is_err(), "should fail due to interrupt");
+                #[cfg(feature = "turbo")]
+                {
+                    // QuickJS-Turbo hard-unwinds uncatchable interrupt errors out of the
+                    // Promise constructor instead of swallowing them into a rejected Promise.
+                    let call_res = func.call::<_, Promise>(()).catch(&ctx);
+                    assert!(call_res.is_err(), "should fail due to interrupt");
+                }
+                #[cfg(not(feature = "turbo"))]
+                {
+                    let promise: Promise = func.call(()).catch(&ctx).unwrap();
+                    let result = promise.into_future::<i32>().await;
+                    assert!(result.is_err(), "should fail due to interrupt");
+                }
             })
             .await;
     }
