@@ -375,8 +375,7 @@ macro_rules! into_js_impls {
             $(
                 impl<'js> IntoJs<'js> for $type {
                     fn into_js(self, ctx: &Ctx<'js>) -> Result<Value<'js>> {
-                        let val = self as $alt1;
-                        if val as $type == self {
+                        if let Ok(val) = $alt1::try_from(self) {
                             val.into_js(ctx)
                         } else {
                             (self as $alt2).into_js(ctx)
@@ -539,6 +538,20 @@ impl<'js, Tz: chrono::TimeZone> IntoJs<'js> for chrono::DateTime<Tz> {
 
 #[cfg(test)]
 mod test {
+
+    #[test]
+    fn unsigned_maxima_to_js_numbers() {
+        use crate::{test_with, IntoJs};
+
+        test_with(|ctx| {
+            let wide = u64::MAX.into_js(&ctx).unwrap();
+            assert_eq!(wide.as_number(), Some(u64::MAX as f64));
+            let narrow = u32::MAX.into_js(&ctx).unwrap();
+            assert_eq!(narrow.as_number(), Some(f64::from(u32::MAX)));
+            let pointer_sized = usize::MAX.into_js(&ctx).unwrap();
+            assert_eq!(pointer_sized.as_number(), Some(usize::MAX as f64));
+        });
+    }
 
     #[test]
     fn char_to_js() {
