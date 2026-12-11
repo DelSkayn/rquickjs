@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Spawned futures skip the cross-thread ready queue and are polled with a borrowed waker, making spawn-heavy workloads faster.
+- The scheduler polls futures with a borrowed waker, avoiding a reference count update on every poll.
 
 ### Deprecated
 
