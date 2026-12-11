@@ -66,20 +66,27 @@ impl Listener {
 
     /// Call before checking for work.
     pub fn register(&mut self, cx: &mut Context<'_>) {
-        {
+        let waker = cx.waker();
+        let replaced = {
             let mut waiters = self.notifier.waiters.lock();
             let generation = waiters.generation;
             match self.slot {
-                Some((g, index)) if g == generation => match &mut waiters.wakers[index] {
-                    Some(waker) => waker.clone_from(cx.waker()),
-                    slot => *slot = Some(cx.waker().clone()),
-                },
+                Some((g, index)) if g == generation => {
+                    let slot = &mut waiters.wakers[index];
+                    match slot {
+                        Some(current) if current.will_wake(waker) => None,
+                        _ => slot.replace(waker.clone()),
+                    }
+                }
                 _ => {
                     self.slot = Some((generation, waiters.wakers.len()));
-                    waiters.wakers.push(Some(cx.waker().clone()));
+                    waiters.wakers.push(Some(waker.clone()));
+                    None
                 }
             }
-        }
+        };
+        // Dropped outside the lock, as a waker's drop may re-enter the notifier.
+        drop(replaced);
         self.notifier.armed.store(true, Ordering::Relaxed);
         fence(Ordering::SeqCst);
     }
@@ -228,6 +235,74 @@ mod test {
         notifier.notify();
         assert_eq!((wakes(&old_count), wakes(&new_count)), (0, 1));
         assert!(notifier.waiters.lock().wakers.is_empty());
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn replaced_waker_is_dropped_outside_the_lock() {
+        struct DropsListener {
+            _peer: Listener,
+        }
+        impl ArcWake for DropsListener {
+            fn wake_by_ref(_: &Arc<Self>) {}
+        }
+
+        let notifier = Arc::new(Notifier::new());
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let thread_notifier = notifier.clone();
+        std::thread::spawn(move || {
+            let mut peer = Listener::new(thread_notifier.clone());
+            peer.register(&mut Context::from_waker(Waker::noop()));
+            let reentrant = Arc::new(DropsListener { _peer: peer });
+            let reentrant_waker = futures_rs::task::waker(reentrant);
+
+            let mut listener = Listener::new(thread_notifier);
+            listener.register(&mut Context::from_waker(&reentrant_waker));
+            drop(reentrant_waker);
+            // Replacing the waker drops its last reference, which drops `peer`.
+            listener.register(&mut Context::from_waker(Waker::noop()));
+            done_tx.send(()).unwrap();
+        });
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok(),
+            "re-entrant waker drop deadlocked"
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn waker_can_register_again_from_wake() {
+        struct Reregisters(std::sync::Mutex<Option<Listener>>);
+        impl ArcWake for Reregisters {
+            fn wake_by_ref(this: &Arc<Self>) {
+                if let Some(listener) = this.0.lock().unwrap().as_mut() {
+                    listener.register(&mut Context::from_waker(Waker::noop()));
+                }
+            }
+        }
+
+        let notifier = Arc::new(Notifier::new());
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let thread_notifier = notifier.clone();
+        std::thread::spawn(move || {
+            let reentrant = Arc::new(Reregisters(std::sync::Mutex::new(Some(Listener::new(
+                thread_notifier.clone(),
+            )))));
+            let mut listener = Listener::new(thread_notifier.clone());
+            listener.register(&mut Context::from_waker(&futures_rs::task::waker(
+                reentrant,
+            )));
+            thread_notifier.notify();
+            done_tx.send(()).unwrap();
+        });
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok(),
+            "re-entrant wake deadlocked"
+        );
     }
 
     #[test]
