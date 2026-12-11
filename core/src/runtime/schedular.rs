@@ -278,7 +278,7 @@ mod test {
 
     #[test]
     fn spawn_chain_does_not_starve_woken_task() {
-        fn chain(schedular: &'static Schedular, log: Rc<RefCell<Vec<&'static str>>>, left: usize) {
+        fn chain<'a>(schedular: &'a Schedular, log: Rc<RefCell<Vec<&'static str>>>, left: usize) {
             let future = async move {
                 log.borrow_mut().push("chain");
                 if left > 0 {
@@ -288,8 +288,7 @@ mod test {
             unsafe { schedular.push(future) };
         }
 
-        let schedular: &'static Schedular =
-            alloc::boxed::Box::leak(alloc::boxed::Box::new(Schedular::new()));
+        let schedular = &Schedular::new();
         let log = Rc::new(RefCell::new(Vec::new()));
         unsafe { schedular.push(yield_n(log.clone(), "woken", 1)) };
         chain(schedular, log.clone(), 1_000);
@@ -301,7 +300,6 @@ mod test {
             second_woken < 10,
             "woken task waited for {second_woken} polls"
         );
-        schedular.clear();
     }
 
     #[test]
