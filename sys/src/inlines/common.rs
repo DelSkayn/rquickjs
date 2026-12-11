@@ -115,3 +115,50 @@ pub fn JS_NewFloat64(d: f64) -> JSValue {
         __JS_NewFloat64(d)
     }
 }
+
+/// Mirrors `JS_RefCountPtr` from quickjs.h: the reference count of a reference-counted value or
+/// context is the `int` immediately before its pointer.
+#[inline(always)]
+pub unsafe fn JS_RefCountPtr(p: *const c_void) -> *mut c_int {
+    p.cast::<c_int>().cast_mut().sub(1)
+}
+
+/// [`JS_DupValue`] without the call into C.
+#[inline]
+pub unsafe fn JS_DupValueInline(v: JSValueConst) -> JSValue {
+    if JS_VALUE_HAS_REF_COUNT(v) {
+        *JS_RefCountPtr(JS_VALUE_GET_PTR(v)) += 1;
+    }
+    v
+}
+
+/// [`JS_FreeValue`] that only calls into C when the value has to be freed.
+#[inline]
+pub unsafe fn JS_FreeValueInline(ctx: *mut JSContext, v: JSValue) {
+    if JS_VALUE_HAS_REF_COUNT(v) {
+        let ref_count = JS_RefCountPtr(JS_VALUE_GET_PTR(v));
+        if *ref_count > 1 {
+            *ref_count -= 1;
+        } else {
+            JS_FreeValue(ctx, v);
+        }
+    }
+}
+
+/// [`JS_DupContext`] without the call into C.
+#[inline]
+pub unsafe fn JS_DupContextInline(ctx: *mut JSContext) -> *mut JSContext {
+    *JS_RefCountPtr(ctx.cast()) += 1;
+    ctx
+}
+
+/// [`JS_FreeContext`] that only calls into C when the context has to be freed.
+#[inline]
+pub unsafe fn JS_FreeContextInline(ctx: *mut JSContext) {
+    let ref_count = JS_RefCountPtr(ctx.cast());
+    if *ref_count > 1 {
+        *ref_count -= 1;
+    } else {
+        JS_FreeContext(ctx);
+    }
+}

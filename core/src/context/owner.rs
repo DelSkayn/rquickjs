@@ -52,7 +52,7 @@ impl Drop for OwnedContext {
                     qjs::JS_GetContextOpaque(self.ctx.as_ptr()).cast::<ContextOpaque>(),
                 ));
             }
-            qjs::JS_FreeContext(self.ctx.as_ptr());
+            qjs::JS_FreeContextInline(self.ctx.as_ptr());
         }
     }
 }

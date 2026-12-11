@@ -7,6 +7,9 @@ use std::{
 
 // WASI logic lifted from https://github.com/bytecodealliance/javy/blob/61616e1507d2bf896f46dc8d72687273438b58b2/crates/quickjs-wasm-sys/build.rs#L18
 
+/// Patches applied to the copied QuickJS sources, in upstreamable `git diff` form.
+const PATCHES: &[&str] = &["expose_ref_count.patch"];
+
 const WASI_SDK_VERSION_MAJOR: usize = 24;
 const WASI_SDK_VERSION_MINOR: usize = 0;
 
@@ -234,6 +237,10 @@ fn main() {
     }
     fs::copy("quickjs.bind.h", out_dir.join("quickjs.bind.h")).expect("Unable to copy source");
 
+    for patch in PATCHES {
+        apply_patch(out_dir, &Path::new("patches").join(patch));
+    }
+
     if target_os == "wasi" && !matches!(env::var("RQUICKJS_SYS_NO_WASI_SDK").as_deref(), Ok("1")) {
         let wasi_sdk_path = get_wasi_sdk_path();
         if !wasi_sdk_path.try_exists().unwrap() {
@@ -429,5 +436,33 @@ where
 
         let dest_file = format!("{}.rs", env::var("TARGET").unwrap());
         fs::copy(&bindings_file, dest_dir.join(dest_file)).unwrap();
+    }
+}
+
+/// Applies a `git diff` to the sources copied into `out_dir`, failing the build if it no longer
+/// applies, for example after a QuickJS update.
+fn apply_patch(out_dir: &Path, patch: &Path) {
+    use diffy::patch_set::{FileOperation, ParseOptions, PatchSet};
+
+    println!("cargo:rerun-if-changed={}", patch.display());
+    let text = fs::read_to_string(patch).expect("Unable to read patch");
+    for file in PatchSet::parse(&text, ParseOptions::gitdiff()) {
+        let file = file.unwrap_or_else(|e| panic!("Unable to parse {}: {e}", patch.display()));
+        let FileOperation::Modify { modified, .. } = file.operation().strip_prefix(1) else {
+            panic!("{} may only modify existing files", patch.display());
+        };
+        let diff = file
+            .patch()
+            .as_text()
+            .unwrap_or_else(|| panic!("{} must be a text patch", patch.display()));
+        let target = out_dir.join(&*modified);
+        let source = fs::read_to_string(&target).expect("Unable to read patched source");
+        let patched = diffy::apply(&source, diff).unwrap_or_else(|e| {
+            panic!(
+                "{} no longer applies to {modified}: {e}; update or drop it",
+                patch.display()
+            )
+        });
+        fs::write(&target, patched).expect("Unable to write patched source");
     }
 }

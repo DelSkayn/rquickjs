@@ -1,0 +1,40 @@
+Expose where QuickJS keeps reference counts so rquickjs can dup and free values inline.
+Upstreamable as is; drop this file once quickjs-ng provides JS_RefCountPtr.
+
+diff --git a/quickjs.c b/quickjs.c
+index 143315d..82b933f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -305,6 +305,11 @@ typedef struct JSMallocBlockHeader {
+     _Alignas(JS_ARENA_ALIGN) uint8_t user_data[];
+ } JSMallocBlockHeader;
+ 
++/* JS_RefCountPtr() in quickjs.h relies on ref_count directly preceding user_data. */
++static_assert(offsetof(JSMallocBlockHeader, user_data) ==
++              offsetof(JSMallocBlockHeader, ref_count) + sizeof(int),
++              "ref_count must immediately precede user_data");
++
+ typedef struct JSArena {
+     struct list_head free_link;   /* in free_arena_list[idx] while not full */
+     struct list_head link;        /* in arena_list[idx] for the whole lifetime */
+diff --git a/quickjs.h b/quickjs.h
+index e50e49b..5a14f97 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -400,6 +400,16 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
+ 
+ #define JS_VALUE_HAS_REF_COUNT(v) ((unsigned)JS_VALUE_GET_TAG(v) >= (unsigned)JS_TAG_FIRST)
+ 
++/* The reference count of a value for which JS_VALUE_HAS_REF_COUNT is true, and
++   of a JSContext, is the int immediately before its pointer. Embedders may
++   increment it, or decrement it while it stays above 1, without a function
++   call; a count that would reach 0 must go through JS_FreeValue or
++   JS_FreeContext. */
++static inline int *JS_RefCountPtr(const void *p)
++{
++    return (int *)(uintptr_t)p - 1;
++}
++
+ /* special values */
+ #define JS_NULL      JS_MKVAL(JS_TAG_NULL, 0)
+ #define JS_UNDEFINED JS_MKVAL(JS_TAG_UNDEFINED, 0)

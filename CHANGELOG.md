@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reference counts of values and contexts are updated inline instead of through a call into C, making value-heavy code up to 18% faster.
+
 ### Deprecated
 
 ### Removed

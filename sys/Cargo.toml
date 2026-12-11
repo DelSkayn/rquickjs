@@ -12,6 +12,7 @@ repository = "https://github.com/DelSkayn/rquickjs.git"
 
 [build-dependencies]
 cc = "1"
+diffy = "0.5"
 
 [build-dependencies.bindgen-rs]
 package = "bindgen"
