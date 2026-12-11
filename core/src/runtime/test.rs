@@ -1,15 +1,3 @@
-//! Scheduler notifications for `AsyncRuntime::drive()` (drivers) and
-//! `AsyncContext::async_with()` (callers).
-//!
-//! Each poller gets a distinct waker: joining futures on one executor task could
-//! give them the same waker and hide an overwritten registration. Wake assertions
-//! precede manual repolling, which could otherwise process the queued work and
-//! hide the fact that an executor would never have scheduled that poll.
-//!
-//! Permanently pending caller roots isolate scheduler notifications from the
-//! root future's own wakes. Reference counts are checked before runtime teardown
-//! or another notification can release stale registrations.
-
 use std::{
     future::{pending, Future},
     pin::{pin, Pin},
@@ -24,8 +12,7 @@ use futures_rs::{channel::oneshot, executor::block_on, task::ArcWake};
 
 use crate::{AsyncContext, AsyncRuntime, Promise};
 
-// A waker clone owns one Arc reference. Keeping no Waker in the probe itself
-// makes a count of one mean that only the test, not a registration, owns it.
+// A count of one means no registration holds a clone of the waker.
 #[derive(Default)]
 struct WakeProbe {
     count: AtomicUsize,
@@ -58,8 +45,7 @@ async fn setup_runtime() -> (AsyncRuntime, AsyncContext) {
     (rt, ctx)
 }
 
-// After its first poll, this task waits outside the ready queue. Sending release
-// exercises re-enqueueing an existing task, not Spawner's new-task notification.
+// Parked after its first poll, so releasing it re-enqueues an existing task.
 async fn setup_background(ctx: &AsyncContext) -> (oneshot::Sender<()>, oneshot::Receiver<()>) {
     let (release, waiting) = oneshot::channel();
     let (done, completed) = oneshot::channel();
@@ -73,8 +59,6 @@ async fn setup_background(ctx: &AsyncContext) -> (oneshot::Sender<()>, oneshot::
     (release, completed)
 }
 
-/// A caller polls the scheduler, then completes from JS microtasks without a
-/// Rust spawn that could independently rescue the driver.
 #[test]
 fn drive_wakes_after_async_with_completes() {
     block_on(async {
@@ -108,8 +92,6 @@ fn drive_wakes_after_async_with_completes() {
     });
 }
 
-/// An immediately ready root returns before polling the scheduler, so it must
-/// leave the driver's notification interest intact.
 #[test]
 fn drive_wakes_after_synchronous_call() {
     block_on(async {
@@ -135,8 +117,6 @@ fn drive_wakes_after_synchronous_call() {
     });
 }
 
-/// Registering a second driver must not overwrite the first driver's waker;
-/// both need notification when an existing task becomes runnable.
 #[test]
 fn all_drivers_wake_when_existing_work_becomes_ready() {
     block_on(async {
@@ -163,8 +143,6 @@ fn all_drivers_wake_when_existing_work_becomes_ready() {
     });
 }
 
-/// Finishing a short-lived caller must not strand a pending caller that also
-/// depends on scheduler notifications.
 #[test]
 fn pending_caller_wakes_after_another_caller_completes() {
     block_on(async {
@@ -196,8 +174,6 @@ fn pending_caller_wakes_after_another_caller_completes() {
     });
 }
 
-/// Cancellation bypasses the normal Ready path. Dropping a pending caller must
-/// leave the driver's subscription usable without another spawn or JS entry.
 #[test]
 fn drive_wakes_after_pending_caller_is_cancelled() {
     block_on(async {
@@ -223,8 +199,6 @@ fn drive_wakes_after_pending_caller_is_cancelled() {
     });
 }
 
-/// Dropping the most recently polled caller must preserve an earlier caller's
-/// independent notification interest.
 #[test]
 fn pending_caller_wakes_after_another_caller_is_cancelled() {
     block_on(async {
@@ -249,8 +223,6 @@ fn pending_caller_wakes_after_another_caller_is_cancelled() {
     });
 }
 
-/// A wake sent only to the latest driver can disappear into a cancelled task.
-/// Unsubscribing that driver must not strand a driver that is still alive.
 #[test]
 fn earlier_driver_wakes_after_latest_driver_is_cancelled() {
     block_on(async {
@@ -275,8 +247,6 @@ fn earlier_driver_wakes_after_latest_driver_is_cancelled() {
     });
 }
 
-/// Notifications need not be remembered for a driver that has not registered
-/// yet, provided its first work check observes the already-populated ready queue.
 #[test]
 fn drive_processes_work_ready_before_registration() {
     block_on(async {
@@ -285,7 +255,6 @@ fn drive_processes_work_ready_before_registration() {
         let wakes = Arc::new(WakeProbe::default());
         let mut driver = pin!(rt.drive());
 
-        // First poll the background task so releasing it actually enqueues a wake.
         let caller_wakes = Arc::new(WakeProbe::default());
         let mut call = Box::pin(ctx.async_with(async |_ctx| pending::<()>().await));
         assert!(caller_wakes.poll(call.as_mut()).is_pending());
@@ -297,8 +266,6 @@ fn drive_processes_work_ready_before_registration() {
     });
 }
 
-/// Once a driver returns Pending, new readiness must schedule another poll.
-/// Joining the producer thread orders the assertion without relying on sleeps.
 // WASI has no threads.
 #[cfg(not(target_family = "wasm"))]
 #[test]
@@ -311,7 +278,6 @@ fn drive_wakes_for_work_ready_after_registration() {
         assert!(wakes.poll(driver.as_mut()).is_pending());
         wakes.reset();
 
-        // The internal task waker can be invoked outside the runtime's thread.
         std::thread::spawn(move || release.send(()).unwrap())
             .join()
             .unwrap();
@@ -321,9 +287,6 @@ fn drive_wakes_for_work_ready_after_registration() {
     });
 }
 
-/// A task may wake while its own poll is still active, then return Pending.
-/// Its requeued work must complete now or leave a wake for another driver poll;
-/// this tests local progress, not notification of other dormant pollers.
 // WASI has no threads.
 #[cfg(not(target_family = "wasm"))]
 #[test]
@@ -352,7 +315,6 @@ fn wake_during_task_poll_is_not_lost() {
         let mut driver = pin!(rt.drive());
         assert!(wakes.poll(driver.as_mut()).is_pending());
 
-        // Completion in this poll or a notification to poll again are both valid.
         if completed.try_recv().unwrap().is_none() {
             assert!(wakes.get_count() > 0, "wake during polling was lost");
             assert!(wakes.poll(driver.as_mut()).is_pending());
@@ -361,8 +323,6 @@ fn wake_during_task_poll_is_not_lost() {
     });
 }
 
-/// A future can be repolled by a different executor task. Its identity stays the
-/// same, but notifications must target its latest waker rather than the old one.
 #[test]
 fn driver_registration_updates_to_its_latest_waker() {
     block_on(async {
@@ -391,8 +351,6 @@ fn driver_registration_updates_to_its_latest_waker() {
     });
 }
 
-/// A caller can also move between executor tasks; its registration must notify
-/// the latest waker rather than retaining the previous task's waker.
 #[test]
 fn caller_registration_updates_to_its_latest_waker() {
     block_on(async {
@@ -421,8 +379,6 @@ fn caller_registration_updates_to_its_latest_waker() {
     });
 }
 
-/// An empty scheduler has no internal task waker to notify anyone. Spawning its
-/// first task must wake all subscribed drivers, preserving the old spawn path.
 #[test]
 fn spawning_work_notifies_all_idle_drivers() {
     block_on(async {
@@ -452,8 +408,6 @@ fn spawning_work_notifies_all_idle_drivers() {
     });
 }
 
-/// Exercises live callers and drivers together, so one slot per poller category
-/// cannot pass. A second release after repolling also checks notification rearming.
 #[test]
 fn all_live_pollers_wake_across_repeated_notifications() {
     block_on(async {
@@ -476,7 +430,6 @@ fn all_live_pollers_wake_across_repeated_notifications() {
             }
 
             release.send(()).unwrap();
-            // Check every notification before any poller can drain the work.
             for (index, wakes) in caller_wakes.iter().enumerate() {
                 assert!(
                     wakes.get_count() > 0,
@@ -492,8 +445,6 @@ fn all_live_pollers_wake_across_repeated_notifications() {
     });
 }
 
-/// Refreshing one subscription must neither clear its peer nor retain its old
-/// waker. A single-poller replacement test alone cannot detect either peer loss.
 #[test]
 fn updating_a_caller_waker_preserves_other_registrations() {
     block_on(async {
@@ -528,9 +479,6 @@ fn updating_a_caller_waker_preserves_other_registrations() {
     });
 }
 
-/// Removing a non-latest registration must not invalidate either neighboring
-/// subscription or later notify the cancelled one; latest-only removal can hide
-/// registry indexing or unlinking mistakes that this three-caller setup exposes.
 #[test]
 fn cancelling_a_middle_caller_preserves_both_survivors() {
     block_on(async {
@@ -562,8 +510,6 @@ fn cancelling_a_middle_caller_preserves_both_survivors() {
     });
 }
 
-/// Guards against waking displaced wakers on registration: alternating idle
-/// pollers would otherwise keep rescheduling each other without any ready work.
 #[test]
 fn idle_pollers_do_not_wake_each_other() {
     block_on(async {
@@ -595,8 +541,6 @@ fn idle_pollers_do_not_wake_each_other() {
     });
 }
 
-/// Repeated polls must update/reuse an existing subscription, not append another
-/// waker every time. No readiness event occurs to drain and hide that accumulation.
 #[test]
 fn repeated_driver_polls_do_not_accumulate_waker_references() {
     block_on(async {
@@ -617,8 +561,6 @@ fn repeated_driver_polls_do_not_accumulate_waker_references() {
     });
 }
 
-/// Driver cancellation must release its registration immediately, even if no new
-/// task is ever spawned. Repeating the cycle checks cleanup without runtime teardown.
 #[test]
 fn cancelled_drivers_release_their_waker_registrations() {
     block_on(async {
@@ -638,8 +580,6 @@ fn cancelled_drivers_release_their_waker_registrations() {
     });
 }
 
-/// Caller cancellation needs its own cleanup path. The blocked internal task
-/// keeps the scheduler nonempty so each caller actually enters scheduler polling.
 #[test]
 fn cancelled_callers_release_their_waker_registrations() {
     block_on(async {
@@ -660,8 +600,6 @@ fn cancelled_callers_release_their_waker_registrations() {
     });
 }
 
-/// Once registered, a driver must refresh its waker even if its next poll stops
-/// at the runtime mutex rather than reaching scheduler polling.
 #[test]
 fn driver_waker_updates_while_waiting_for_runtime_lock() {
     block_on(async {
@@ -692,8 +630,6 @@ fn driver_waker_updates_while_waiting_for_runtime_lock() {
     });
 }
 
-/// A job error ends one driver poll, but the same driver can be used again.
-/// Its old registration must be released and a later poll must create a new one.
 #[test]
 fn errored_driver_releases_its_waker_and_can_resume() {
     block_on(async {
@@ -719,8 +655,6 @@ fn errored_driver_releases_its_waker_and_can_resume() {
     });
 }
 
-/// A job error must release a caller's registration just like normal completion,
-/// even when the completed outer future has not been dropped.
 #[test]
 fn errored_caller_releases_its_waker_registration() {
     block_on(async {
@@ -737,8 +671,6 @@ fn errored_caller_releases_its_waker_registration() {
     });
 }
 
-/// Cancelling idle must release both the notification registration and the
-/// runtime mutex it holds across polls, without waiting for background work.
 #[test]
 fn cancelled_idle_releases_its_waker_and_runtime_lock() {
     block_on(async {
@@ -754,8 +686,6 @@ fn cancelled_idle_releases_its_waker_and_runtime_lock() {
     });
 }
 
-/// idle owns its listener inside the polling closure so a completed allocation
-/// retains neither its waker nor the runtime mutex.
 #[test]
 fn completed_idle_releases_its_waker_and_runtime_lock() {
     block_on(async {
@@ -775,9 +705,6 @@ fn completed_idle_releases_its_waker_and_runtime_lock() {
     });
 }
 
-/// Completion must unsubscribe on Ready, not just Drop: executors can retain a
-/// completed future's allocation. The root channel has already consumed its wake,
-/// so a remaining probe reference exposes stale scheduler registration ownership.
 #[test]
 fn completed_callers_release_their_waker_registrations() {
     block_on(async {
@@ -790,7 +717,6 @@ fn completed_callers_release_their_waker_registrations() {
         release.send(()).unwrap();
         assert!(matches!(wakes.poll(call.as_mut()), Poll::Ready(Ok(()))));
 
-        // A completed future may remain allocated; cleanup must not depend on drop.
         assert_eq!(
             Arc::strong_count(&wakes),
             1,

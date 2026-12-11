@@ -7,23 +7,14 @@ use core::{
     task::{Context, Waker},
 };
 
-/// Wakes every poller waiting for scheduler work.
-///
-/// Pollers come and go independently (`drive`, `idle`, `async_with` futures), so every registered
-/// waker must be woken, not just the latest one.
-///
-/// `armed` keeps notification off the hot path: pollers set it before checking for work and
-/// notifiers only take the lock if it was set. Both sides fence between their write and their
-/// read, so either the poller sees the new work or the notifier sees the poller.
+/// Wakes every waiting poller. `armed` lets `notify` skip the lock when nobody waits: both sides
+/// fence between their write and their read, so neither can miss the other.
 pub(crate) struct Notifier {
     armed: AtomicBool,
     waiters: SpinLock<Waiters>,
 }
 
-/// Wakers registered since the last notification.
-///
-/// Each notification starts a new generation, so a listener knows its slot is gone without the
-/// notifier having to tell it.
+/// Each notification starts a new generation, invalidating every slot.
 #[derive(Default)]
 struct Waiters {
     generation: u64,
@@ -38,7 +29,7 @@ impl Notifier {
         }
     }
 
-    /// Wakes all registered pollers. Call after making the new work visible.
+    /// Call after making the new work visible.
     pub fn notify(&self) {
         fence(Ordering::SeqCst);
         if !(self.armed.load(Ordering::Relaxed) && self.armed.swap(false, Ordering::Relaxed)) {
@@ -49,10 +40,9 @@ impl Notifier {
             waiters.generation += 1;
             core::mem::take(&mut waiters.wakers)
         };
-        // Woken outside the lock, as a waker may register again straight away.
+        // Outside the lock, as a waker may register again straight away.
         wakers.drain(..).flatten().for_each(Waker::wake);
-        // Hand the buffer back so registering does not allocate on every wake cycle, unless a
-        // listener already took a slot in the new generation.
+        // Reuse the buffer unless a listener already registered.
         let mut waiters = self.waiters.lock();
         if waiters.wakers.is_empty() {
             waiters.wakers = wakers;
@@ -60,10 +50,9 @@ impl Notifier {
     }
 }
 
-/// A poller's registration with a [`Notifier`].
 pub(crate) struct Listener {
     notifier: Arc<Notifier>,
-    /// `(generation, index)` of this listener's slot in [`Waiters::wakers`].
+    /// `(generation, index)` in [`Waiters::wakers`].
     slot: Option<(u64, usize)>,
 }
 
@@ -75,8 +64,7 @@ impl Listener {
         }
     }
 
-    /// Registers the waker in `cx` to be woken by the next notification.
-    /// Call before checking for work, so work added after the check is never missed.
+    /// Call before checking for work.
     pub fn register(&mut self, cx: &mut Context<'_>) {
         {
             let mut waiters = self.notifier.waiters.lock();
@@ -112,9 +100,7 @@ impl Drop for Listener {
     }
 }
 
-/// A minimal lock for the waiter list, usable without `std`.
-///
-/// Only held for a few instructions and an occasional `Vec` growth, never while waking.
+/// Usable without `std`; held briefly and never while waking.
 struct SpinLock<T> {
     locked: AtomicBool,
     value: UnsafeCell<T>,
@@ -207,7 +193,6 @@ mod test {
         notifier.notify();
         assert_eq!((wakes(&count_a), wakes(&count_b)), (1, 1));
 
-        // Both are consumed until they register again.
         notifier.notify();
         assert_eq!((wakes(&count_a), wakes(&count_b)), (1, 1));
 

@@ -21,8 +21,6 @@ impl NodeHeader {
 }
 
 pub struct Queue {
-    /// Wakes pollers when tasks become ready. Pollers come and go independently, so a single
-    /// waker slot is not enough: the latest one to register may finish and strand the others.
     notifier: Arc<Notifier>,
     head: AtomicPtr<NodeHeader>,
     tail: Cell<*const NodeHeader>,

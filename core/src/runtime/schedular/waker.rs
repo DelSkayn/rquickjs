@@ -22,8 +22,7 @@ unsafe fn schedular_clone(ptr: *const ()) -> RawWaker {
     RawWaker::new(ptr, &SCHEDULAR_WAKER_V_TABLE)
 }
 
-/// Marks the task as queued and returns its queue, unless it already was queued or the
-/// scheduler is gone. The caller must then push one reference to the task onto the queue.
+/// On success the caller must push one reference to the task onto the returned queue.
 unsafe fn claim(task: ErasedTaskPtr) -> Option<Arc<Queue>> {
     task.body()
         .queued
@@ -33,7 +32,6 @@ unsafe fn claim(task: ErasedTaskPtr) -> Option<Arc<Queue>> {
 }
 
 unsafe fn schedular_wake(ptr: *const ()) {
-    // We own a reference: hand it to the queue, or drop it if the task needs no scheduling.
     let task = ErasedTask::from_ptr(task_ptr(ptr));
     if let Some(queue) = claim(ErasedTask::as_ptr(&task)) {
         Pin::new_unchecked(&*queue).push(ErasedTask::into_ptr(task).as_node_ptr());
@@ -42,7 +40,6 @@ unsafe fn schedular_wake(ptr: *const ()) {
 }
 
 unsafe fn schedular_wake_ref(ptr: *const ()) {
-    // Only take a new reference once the queue actually needs one.
     let task = task_ptr(ptr);
     if let Some(queue) = claim(task) {
         task.task_incr();
@@ -62,7 +59,7 @@ static SCHEDULAR_WAKER_V_TABLE: RawWakerVTable = RawWakerVTable::new(
     schedular_drop,
 );
 
-/// Creates a waker for `task` without taking a reference count. Cloning it takes one as usual.
+/// A waker that does not own a reference count.
 ///
 /// # Safety
 /// The task must stay alive for as long as the returned waker is used.
