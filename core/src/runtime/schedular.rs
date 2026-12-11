@@ -42,6 +42,10 @@ enum Next {
 /// cells. `ready` is the one structure task wakers reach from other threads.
 pub struct Schedular {
     len: Cell<usize>,
+    /// Whether pollers already know about the tasks spawned since the last poll: either a poll
+    /// is running and will pick them up, or waiting pollers were notified and will poll next.
+    /// Saves a notification (and its fence) on every spawn.
+    pollers_notified: Cell<bool>,
     /// Tasks waiting to be polled, in first-in first-out order, both newly spawned and woken.
     /// Each entry owns a reference to its task.
     ready: Arc<Queue>,
@@ -58,6 +62,7 @@ impl Schedular {
         }
         Schedular {
             len: Cell::new(0),
+            pollers_notified: Cell::new(false),
             ready: queue,
             all_prev: Cell::new(None),
             all_next: Cell::new(None),
@@ -94,7 +99,9 @@ impl Schedular {
         Pin::new_unchecked(&*self.ready).push(ErasedTask::into_ptr(task).as_node_ptr());
         self.len.set(self.len.get() + 1);
 
-        self.ready.notify();
+        if !self.pollers_notified.replace(true) {
+            self.ready.notify();
+        }
     }
 
     /// Add a new task to the all task list.
@@ -160,6 +167,11 @@ impl Schedular {
     }
 
     pub unsafe fn poll(&self, cx: &mut Context) -> SchedularPoll {
+        // Tasks spawned while polling are picked up by this poll. Once it returns, the next spawn
+        // has to notify again.
+        self.pollers_notified.set(true);
+        let _reset = Defer::new((), |_| self.pollers_notified.set(false));
+
         if self.is_empty() {
             // No tasks, nothing to be done.
             return SchedularPoll::Empty;
@@ -300,6 +312,40 @@ mod test {
             second_woken < 10,
             "woken task waited for {second_woken} polls"
         );
+    }
+
+    #[test]
+    fn spawn_notifies_waiting_pollers_once_per_poll() {
+        use core::sync::atomic::AtomicUsize;
+        use futures_rs::task::ArcWake;
+
+        #[derive(Default)]
+        struct WakeCount(AtomicUsize);
+        impl ArcWake for WakeCount {
+            fn wake_by_ref(this: &Arc<Self>) {
+                this.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let schedular = Schedular::new();
+        let count = Arc::new(WakeCount::default());
+        let waker = futures_rs::task::waker(count.clone());
+        let mut listener = schedular.listen();
+        let wakes = || count.0.load(Ordering::SeqCst);
+
+        listener.register(&mut Context::from_waker(&waker));
+        unsafe { schedular.push(async {}) };
+        assert_eq!(wakes(), 1);
+
+        // Already woken and not polled yet: a second spawn has nothing to add.
+        unsafe { schedular.push(async {}) };
+        assert_eq!(wakes(), 1);
+
+        listener.register(&mut Context::from_waker(&waker));
+        while !matches!(poll_once(&schedular), SchedularPoll::Empty) {}
+        listener.register(&mut Context::from_waker(&waker));
+        unsafe { schedular.push(async {}) };
+        assert_eq!(wakes(), 2);
     }
 
     #[test]
