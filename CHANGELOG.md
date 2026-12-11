@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The scheduler polls futures with a borrowed waker, avoiding a reference count update on every poll.
+- Spawned futures are allocated from a per-runtime arena that is released when the runtime has no tasks left, making spawning about 30% faster.
 
 ### Deprecated
 
