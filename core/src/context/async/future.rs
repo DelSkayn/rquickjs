@@ -11,7 +11,11 @@ use async_lock::futures::Lock;
 
 use crate::{
     markers::ParallelSend,
-    runtime::{job_error::JobError, schedular::SchedularPoll, InnerRuntime},
+    runtime::{
+        job_error::JobError,
+        schedular::{Listener, SchedularPoll},
+        InnerRuntime,
+    },
     AsyncContext, Ctx,
 };
 
@@ -19,6 +23,7 @@ pub struct WithFuture<'a, F, R> {
     context: &'a AsyncContext,
     lock_state: LockState<'a>,
     state: WithFutureState<'a, F, R>,
+    listener: Option<Listener>,
 }
 
 enum LockState<'a> {
@@ -54,6 +59,7 @@ where
             context,
             lock_state: LockState::Initial,
             state: WithFutureState::Initial { closure: f },
+            listener: None,
         }
     }
 }
@@ -67,6 +73,9 @@ where
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Implementation ensures we don't break pin guarantees.
         let this = unsafe { self.get_unchecked_mut() };
+        if let Some(listener) = &mut this.listener {
+            listener.register(cx);
+        }
 
         let lock = loop {
             // We don't move the lock_state as long as it is pending
@@ -89,6 +98,9 @@ where
         };
 
         lock.runtime.update_stack_top();
+        this.listener
+            .get_or_insert_with(|| lock.runtime.get_opaque().listen())
+            .register(cx);
 
         // At this point we have locked the runtime so we start running the actual future
         // we can move this memory since the future is boxed and thus movable.
@@ -108,6 +120,7 @@ where
             let mut made_progress = false;
 
             if let Poll::Ready(x) = future.as_mut().poll(cx) {
+                this.listener = None;
                 drop(future);
                 break Poll::Ready(Ok(x));
             };
@@ -149,6 +162,7 @@ where
             // The failed job may have been the one that would have settled the
             // promise the closure awaits, so cancel the closure and report it.
             if let Some(err) = job_error {
+                this.listener = None;
                 // Drop the closure while the runtime lock is still held: it may
                 // own JavaScript values that must be freed under the lock.
                 drop(future);

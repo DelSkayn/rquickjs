@@ -101,6 +101,10 @@ impl ErasedTask {
         Self(ptr)
     }
 
+    pub fn as_ptr(this: &Self) -> ErasedTaskPtr {
+        this.0
+    }
+
     pub fn into_ptr(this: Self) -> ErasedTaskPtr {
         let res = this.0;
         core::mem::forget(this);

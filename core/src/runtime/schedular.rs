@@ -1,14 +1,9 @@
 use alloc::sync::Arc;
 use core::{
-    cell::Cell,
-    future::Future,
-    mem::offset_of,
-    pin::Pin,
-    sync::atomic::Ordering,
-    task::{Context, Poll},
+    cell::Cell, future::Future, mem::offset_of, pin::Pin, sync::atomic::Ordering, task::Context,
 };
 
-mod atomic_waker;
+mod notify;
 mod queue;
 mod task;
 mod vtable;
@@ -20,6 +15,7 @@ use crate::{
 };
 use queue::Queue;
 
+pub(crate) use self::notify::Listener;
 use self::task::ErasedTaskPtr;
 
 #[derive(Debug)]
@@ -34,9 +30,19 @@ pub enum SchedularPoll {
     PendingProgress,
 }
 
+enum Next {
+    Task(ErasedTaskPtr),
+    Empty,
+    Inconsistent,
+}
+
+/// Everything except `ready` is only touched under the runtime lock.
 pub struct Schedular {
     len: Cell<usize>,
-    should_poll: Arc<Queue>,
+    /// Set when pollers will see new spawns without another notification.
+    pollers_notified: Cell<bool>,
+    /// Each entry owns a reference to its task.
+    ready: Arc<Queue>,
     all_next: Cell<Option<ErasedTaskPtr>>,
     all_prev: Cell<Option<ErasedTaskPtr>>,
 }
@@ -50,7 +56,8 @@ impl Schedular {
         }
         Schedular {
             len: Cell::new(0),
-            should_poll: queue,
+            pollers_notified: Cell::new(false),
+            ready: queue,
             all_prev: Cell::new(None),
             all_next: Cell::new(None),
         }
@@ -61,6 +68,10 @@ impl Schedular {
         self.all_next.get().is_none()
     }
 
+    pub fn listen(&self) -> Listener {
+        self.ready.listen()
+    }
+
     /// # Safety
     /// This function erases any lifetime associated with the future.
     /// Caller must ensure that either the future completes or is dropped before the lifetime
@@ -68,21 +79,21 @@ impl Schedular {
     where
         F: Future<Output = ()>,
     {
-        let queue = Arc::downgrade(&self.should_poll);
+        let queue = Arc::downgrade(&self.ready);
 
         // These should always be the same as task has a repr(C);
         assert_eq!(offset_of!(Task<F>, head), offset_of!(Task<u8>, head));
         assert_eq!(offset_of!(Task<F>, body), offset_of!(Task<u8>, body));
 
-        let task = Arc::new(Task::new(queue, f));
-
-        // One count for the all list and one for the should_poll list.
-        let task = ErasedTask::new(task);
+        // Starts out queued, so wakes before the first poll are no-ops.
+        let task = ErasedTask::new(Arc::new(Task::new(queue, f)));
         self.push_task_to_all(task.clone());
-
-        let task_ptr = ErasedTask::into_ptr(task);
-        Pin::new_unchecked(&*self.should_poll).push(task_ptr.as_node_ptr());
+        Pin::new_unchecked(&*self.ready).push(ErasedTask::into_ptr(task).as_node_ptr());
         self.len.set(self.len.get() + 1);
+
+        if !self.pollers_notified.replace(true) {
+            self.ready.notify();
+        }
     }
 
     /// Add a new task to the all task list.
@@ -104,6 +115,7 @@ impl Schedular {
     /// Removes the task from the all task list.
     /// Dropping the ownership the list has.
     unsafe fn pop_task_all(&self, task: ErasedTaskPtr) {
+        // Stays queued for good so its wakers never enqueue it again.
         task.body().queued.store(true, Ordering::Release);
         if !task.body().done.replace(true) {
             task.task_drop();
@@ -127,84 +139,62 @@ impl Schedular {
         self.len.set(self.len.get() - 1);
     }
 
+    unsafe fn next_task(&self) -> Next {
+        loop {
+            let node = match Pin::new_unchecked(&*self.ready).pop() {
+                queue::Pop::Empty => return Next::Empty,
+                queue::Pop::Inconsistant => return Next::Inconsistent,
+                queue::Pop::Value(x) => x,
+            };
+            // Takes back the queue's reference, which frees a finished task.
+            let task = ErasedTask::from_ptr(ErasedTaskPtr::from_nonnull(node.cast()));
+            if !task.body().done.get() {
+                return Next::Task(ErasedTask::as_ptr(&task));
+            }
+        }
+    }
+
     pub unsafe fn poll(&self, cx: &mut Context) -> SchedularPoll {
-        // A task it's ownership is shared among a number of different places.
-        // - The all-task list
-        // - One or multiple wakers
-        // - The should_poll list if scheduled.
-        //
-        // When a task is retrieved from the should_poll list we transfer it's arc count to a
-        // waker. When a waker is cloned it also increments the arc count. If the waker is then
-        // woken up the count is transfered back to the should_poll list.
+        self.pollers_notified.set(true);
+        let _reset = Defer::new((), |_| self.pollers_notified.set(false));
 
         if self.is_empty() {
             // No tasks, nothing to be done.
             return SchedularPoll::Empty;
         }
 
-        self.should_poll.waker().register(cx.waker());
-
         let mut iteration = 0;
-        let mut yielded = 0;
+        let mut requeued = 0;
 
         loop {
-            // Popped a task, ownership taken from the queue
-            let cur = match Pin::new_unchecked(&*self.should_poll).pop() {
-                queue::Pop::Empty => {
-                    if iteration > 0 {
-                        return SchedularPoll::PendingProgress;
-                    } else {
-                        return SchedularPoll::Pending;
-                    }
-                }
-                queue::Pop::Value(x) => x,
-                queue::Pop::Inconsistant => {
+            let task = match self.next_task() {
+                Next::Task(task) => task,
+                Next::Empty if iteration > 0 => return SchedularPoll::PendingProgress,
+                Next::Empty => return SchedularPoll::Pending,
+                Next::Inconsistent => {
+                    // A waker is midway through pushing.
                     cx.waker().wake_by_ref();
                     return SchedularPoll::ShouldYield;
                 }
             };
 
-            // Take ownership of the task from the schedular.
-            let cur_ptr = ErasedTaskPtr::from_nonnull(cur.cast());
-            let cur = ErasedTask::from_ptr(cur_ptr);
+            let prev = task.body().queued.swap(false, Ordering::AcqRel);
+            debug_assert!(prev);
 
-            if cur.body().done.get() {
-                continue;
-            }
-
-            let prev = cur.body().queued.swap(false, Ordering::AcqRel);
-            assert!(prev);
-
-            // wakers owns the arc count of cur now until the end of the scope.
-            // So we can use cur_ptr until the end of the scope waker is only dropped then.
-            let waker = waker::get(cur);
-            let mut ctx = Context::from_waker(&waker);
-
-            // if drive_task panics we still want to remove the task from the list.
-            // So handle it with a drop
-            let remove = Defer::new((), |_| self.pop_task_all(cur_ptr));
-
+            let remove = Defer::new((), |_| self.pop_task_all(task));
+            let waker = waker::borrow(task);
             iteration += 1;
 
-            match cur_ptr.task_drive(&mut ctx) {
-                Poll::Ready(_) => {
-                    // Nothing todo the defer will remove the task from the list.
-                }
-                Poll::Pending => {
-                    // don't remove task from the list.
-                    remove.take();
-
-                    // we had a pending and test if a yielded future immediatily queued itself
-                    // again.
-                    yielded += cur_ptr.body().queued.load(Ordering::Relaxed) as usize;
-
-                    // If we polled all the futures atleas once,
-                    // or more then one future immediatily queued itself after being polled,
-                    // yield back to the parent schedular.
-                    if yielded > 2 || iteration > self.len.get() {
-                        cx.waker().wake_by_ref();
-                        return SchedularPoll::ShouldYield;
-                    }
+            if task
+                .task_drive(&mut Context::from_waker(&waker))
+                .is_pending()
+            {
+                remove.take();
+                // Yield once every task had a turn, or early if tasks keep waking themselves.
+                requeued += task.body().queued.load(Ordering::Relaxed) as usize;
+                if requeued > 2 || iteration > self.len.get() {
+                    cx.waker().wake_by_ref();
+                    return SchedularPoll::ShouldYield;
                 }
             }
         }
@@ -218,7 +208,7 @@ impl Schedular {
         }
 
         loop {
-            let cur = match unsafe { Pin::new_unchecked(&*self.should_poll).pop() } {
+            let cur = match unsafe { Pin::new_unchecked(&*self.ready).pop() } {
                 queue::Pop::Empty => break,
                 queue::Pop::Value(x) => x,
                 queue::Pop::Inconsistant => {
@@ -236,5 +226,124 @@ impl Schedular {
 impl Drop for Schedular {
     fn drop(&mut self) {
         self.clear()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use alloc::{rc::Rc, vec::Vec};
+    use core::{
+        cell::RefCell,
+        future::poll_fn,
+        task::{Poll, Waker},
+    };
+
+    fn poll_once(schedular: &Schedular) -> SchedularPoll {
+        unsafe { schedular.poll(&mut Context::from_waker(Waker::noop())) }
+    }
+
+    fn yield_n(
+        log: Rc<RefCell<Vec<&'static str>>>,
+        name: &'static str,
+        mut n: usize,
+    ) -> impl Future<Output = ()> {
+        poll_fn(move |cx| {
+            log.borrow_mut().push(name);
+            if n == 0 {
+                return Poll::Ready(());
+            }
+            n -= 1;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+    }
+
+    #[test]
+    fn spawned_tasks_first_run_in_spawn_order() {
+        let schedular = Schedular::new();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        for name in ["a", "b", "c"] {
+            unsafe { schedular.push(yield_n(log.clone(), name, 0)) };
+        }
+        while !matches!(poll_once(&schedular), SchedularPoll::Empty) {}
+        assert_eq!(*log.borrow(), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn spawn_chain_does_not_starve_woken_task() {
+        fn chain<'a>(schedular: &'a Schedular, log: Rc<RefCell<Vec<&'static str>>>, left: usize) {
+            let future = async move {
+                log.borrow_mut().push("chain");
+                if left > 0 {
+                    chain(schedular, log, left - 1);
+                }
+            };
+            unsafe { schedular.push(future) };
+        }
+
+        let schedular = &Schedular::new();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        unsafe { schedular.push(yield_n(log.clone(), "woken", 1)) };
+        chain(schedular, log.clone(), 1_000);
+        while !matches!(poll_once(schedular), SchedularPoll::Empty) {}
+
+        let log = log.borrow();
+        let second_woken = log.iter().rposition(|x| *x == "woken").unwrap();
+        assert!(
+            second_woken < 10,
+            "woken task waited for {second_woken} polls"
+        );
+    }
+
+    #[test]
+    fn spawn_notifies_waiting_pollers_once_per_poll() {
+        use core::sync::atomic::AtomicUsize;
+        use futures_rs::task::ArcWake;
+
+        #[derive(Default)]
+        struct WakeCount(AtomicUsize);
+        impl ArcWake for WakeCount {
+            fn wake_by_ref(this: &Arc<Self>) {
+                this.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let schedular = Schedular::new();
+        let count = Arc::new(WakeCount::default());
+        let waker = futures_rs::task::waker(count.clone());
+        let mut listener = schedular.listen();
+        let wakes = || count.0.load(Ordering::SeqCst);
+
+        listener.register(&mut Context::from_waker(&waker));
+        unsafe { schedular.push(async {}) };
+        assert_eq!(wakes(), 1);
+
+        unsafe { schedular.push(async {}) };
+        assert_eq!(wakes(), 1);
+
+        listener.register(&mut Context::from_waker(&waker));
+        while !matches!(poll_once(&schedular), SchedularPoll::Empty) {}
+        listener.register(&mut Context::from_waker(&waker));
+        unsafe { schedular.push(async {}) };
+        assert_eq!(wakes(), 2);
+    }
+
+    #[test]
+    fn self_waking_task_yields_despite_parked_tasks() {
+        let schedular = Schedular::new();
+        for _ in 0..1_000 {
+            unsafe { schedular.push(poll_fn(|_| Poll::<()>::Pending)) };
+        }
+        while !matches!(poll_once(&schedular), SchedularPoll::Pending) {}
+
+        let log = Rc::new(RefCell::new(Vec::new()));
+        unsafe { schedular.push(yield_n(log.clone(), "hot", usize::MAX)) };
+        assert!(matches!(poll_once(&schedular), SchedularPoll::ShouldYield));
+        assert!(
+            log.borrow().len() <= 3,
+            "polled {} times",
+            log.borrow().len()
+        );
     }
 }

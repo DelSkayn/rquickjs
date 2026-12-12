@@ -13,12 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The scheduler polls futures with a borrowed waker, avoiding a reference count update on every poll.
+
 ### Deprecated
 
 ### Removed
 
 ### Fixed
 
+- Scheduler wakeups are no longer lost when several futures drive the same `AsyncRuntime` (`drive()`, `idle()` and `async_with()`).
 - `set_max_stack_size` now clamps limits above 16 MiB to 16 MiB instead of disabling the stack check, so runaway recursion throws a `RangeError` rather than overflowing the native stack.
 - Fixed `IntoJs` converting some large `u32`, `u64`, and `usize` values to negative JavaScript numbers.
 
