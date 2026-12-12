@@ -295,8 +295,22 @@ from_js_impls! {
 from_js_impls! {
     val:
     bool => Bool get_bool,
-    i32 => Float get_float Int get_int,
     f64 => Float get_float Int get_int,
+}
+
+impl<'js> FromJs<'js> for i32 {
+    fn from_js(_ctx: &Ctx<'js>, value: Value<'js>) -> Result<Self> {
+        let type_ = value.type_of();
+        match type_ {
+            Type::Int => Ok(unsafe { value.get_int() }),
+            Type::Float => {
+                let num = unsafe { value.get_float() };
+                number_match_range(num, i32::MIN as f64, i32::MAX as f64, "f64", "i32")?;
+                Ok(num as i32)
+            }
+            _ => Err(Error::new_from_js(type_.as_str(), "i32")),
+        }
+    }
 }
 
 from_js_impls! {
@@ -444,6 +458,22 @@ chrono_from_js_impls! {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn js_to_i32_out_of_range() {
+        use crate::test_with;
+
+        test_with(|ctx| {
+            assert_eq!(ctx.eval::<i32, _>("2147483647").unwrap(), i32::MAX);
+            assert_eq!(ctx.eval::<i32, _>("-2147483648").unwrap(), i32::MIN);
+            assert_eq!(ctx.eval::<i32, _>("2 ** 31 - 1").unwrap(), i32::MAX);
+            assert_eq!(ctx.eval::<i32, _>("1.5").unwrap(), 1);
+            assert!(ctx.eval::<i32, _>("2 ** 31").is_err());
+            assert!(ctx.eval::<i32, _>("-(2 ** 31) - 1").is_err());
+            assert!(ctx.eval::<i32, _>("Infinity").is_err());
+            assert!(ctx.eval::<i32, _>("'1'").is_err());
+        });
+    }
+
     #[test]
     fn js_to_system_time() {
         use crate::{Context, Runtime};
