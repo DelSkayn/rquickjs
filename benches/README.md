@@ -62,11 +62,11 @@ No workflow or script changes are needed; CI discovers all Cargo benchmark targe
 After tests pass, CI compares the PR head with `master` on the same runner, with
 and without `parallel`. Both revisions use the PR's benchmark suite. Criterion
 collects 20 samples per measurement, with a 1-second warm-up and a 3-second target
-measurement time. `critcmp` results appear in the job summary; raw data, HTML
-reports, and logs are artifacts. Results are informational because runner noise
-and run order affect timings.
+measurement time. A table of median times and the PR's speedup over master
+appears in the job summary; raw data, HTML reports, and logs are artifacts.
+Results are informational because runner noise and run order affect timings.
 
-To compare locally, install `critcmp` 0.1.8 and run:
+To compare locally, run:
 
 ```sh
 bash scripts/compare-benchmarks.sh /path/to/master /path/to/pr /tmp/bench-results ""
