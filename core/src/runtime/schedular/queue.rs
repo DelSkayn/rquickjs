@@ -6,7 +6,10 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use super::notify::{Listener, Notifier};
+use super::{
+    arena::Arena,
+    notify::{Listener, Notifier},
+};
 
 pub struct NodeHeader {
     next: AtomicPtr<NodeHeader>,
@@ -21,6 +24,7 @@ impl NodeHeader {
 }
 
 pub struct Queue {
+    arena: Arena,
     notifier: Arc<Notifier>,
     head: AtomicPtr<NodeHeader>,
     tail: Cell<*const NodeHeader>,
@@ -42,6 +46,7 @@ pub enum Pop {
 impl Queue {
     pub fn new() -> Self {
         Queue {
+            arena: Arena::new(),
             notifier: Arc::new(Notifier::new()),
             head: AtomicPtr::new(ptr::null_mut()),
             tail: Cell::new(ptr::null_mut()),
@@ -49,6 +54,10 @@ impl Queue {
                 next: AtomicPtr::new(ptr::null_mut()),
             },
         }
+    }
+
+    pub fn arena(&self) -> &Arena {
+        &self.arena
     }
 
     pub fn listen(&self) -> Listener {

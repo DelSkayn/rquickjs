@@ -1,10 +1,10 @@
-use alloc::sync::{Arc, Weak};
+use alloc::{alloc::Layout, sync::Arc};
 use core::{
     cell::{Cell, UnsafeCell},
     future::Future,
     mem::ManuallyDrop,
     ptr::{addr_of_mut, NonNull},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::{Context, Poll},
 };
 
@@ -25,11 +25,21 @@ pub struct Task<F> {
 }
 
 impl<F: Future<Output = ()>> Task<F> {
-    pub fn new(queue: Weak<Queue>, f: F) -> Self {
+    /// # Safety
+    /// Requires the runtime lock.
+    pub unsafe fn allocate(queue: Arc<Queue>, f: F) -> ErasedTask {
+        let ptr = queue.arena().alloc(Layout::new::<Self>()).cast::<Self>();
+        // SAFETY: freshly allocated with this type's layout.
+        unsafe { ptr.as_ptr().write(Self::new(queue, f)) };
+        ErasedTask(ErasedTaskPtr(ptr.cast()))
+    }
+
+    fn new(queue: Arc<Queue>, f: F) -> Self {
         Self {
             head: NodeHeader::new(),
             body: TaskBody {
                 queue,
+                refs: AtomicUsize::new(1),
                 vtable: VTable::get::<F>(),
                 next: Cell::new(None),
                 prev: Cell::new(None),
@@ -43,7 +53,9 @@ impl<F: Future<Output = ()>> Task<F> {
 
 // Seperate struct to not have everything in task be repr(C)
 pub struct TaskBody {
-    pub(crate) queue: Weak<Queue>,
+    /// Keeps the arena holding this task alive.
+    pub(crate) queue: Arc<Queue>,
+    pub(crate) refs: AtomicUsize,
     pub(crate) vtable: &'static VTable,
     // The double linked list of tasks.
     pub(crate) next: Cell<Option<ErasedTaskPtr>>,
@@ -81,7 +93,7 @@ impl ErasedTaskPtr {
     }
 
     pub unsafe fn task_incr(self) {
-        unsafe { (self.body().vtable.task_incr)(self.0) }
+        unsafe { self.body() }.refs.fetch_add(1, Ordering::Relaxed);
     }
 
     pub unsafe fn task_decr(self) {
@@ -109,13 +121,6 @@ impl ErasedTask {
         let res = this.0;
         core::mem::forget(this);
         res
-    }
-
-    pub fn new<F>(task: Arc<Task<F>>) -> Self {
-        unsafe {
-            let ptr = NonNull::new_unchecked(Arc::into_raw(task) as *mut Task<F>).cast();
-            Self(ErasedTaskPtr(ptr))
-        }
     }
 
     pub fn body(&self) -> &TaskBody {
