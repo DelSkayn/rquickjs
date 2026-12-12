@@ -1,0 +1,120 @@
+name: QuickJS-Turbo Backend CI
+
+on:
+  push:
+    branches:
+      - feat/quickjs-turbo
+      - master
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTFLAGS: -D warnings
+  CARGO_BUILD_WARNINGS: warn
+  QUICKJS_TURBO_VERSION: v0.17.0-turbo.11
+
+jobs:
+  lint-and-stock:
+    name: Format, Clippy & Stock NG Regression
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (default Stock NG)
+        run: cargo clippy --all --all-targets --features full-async
+
+      - name: Stock QuickJS-NG regression tests
+        run: cargo test -p rquickjs --features full-async,parallel,rust-alloc
+
+  turbo-linux:
+    name: Turbo Linux (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86_64
+            runner: ubuntu-24.04
+            expect_backend: LINUX_X86_64
+          - label: aarch64
+            runner: ubuntu-24.04-arm
+            expect_backend: LINUX_AARCH64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Checkout QuickJS-Turbo ${{ env.QUICKJS_TURBO_VERSION }}
+        uses: actions/checkout@v7
+        with:
+          repository: rowanellis-113/quickjs-turbo
+          ref: ${{ env.QUICKJS_TURBO_VERSION }}
+          path: .quickjs-turbo
+
+      - name: Install native toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-13 binutils cmake ninja-build python3
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Clippy (turbo feature)
+        env:
+          QUICKJS_TURBO_SOURCE_DIR: ${{ github.workspace }}/.quickjs-turbo
+        run: cargo clippy -p rquickjs-core --all-targets --features turbo,full-async,parallel,rust-alloc
+
+      - name: Test rquickjs-core + rquickjs (turbo, LLRT feature set)
+        env:
+          QUICKJS_TURBO_SOURCE_DIR: ${{ github.workspace }}/.quickjs-turbo
+          QUICKJS_TURBO_EXPECT_BACKEND: ${{ matrix.expect_backend }}
+        run: |
+          cargo test -p rquickjs-core --features turbo,futures,parallel,rust-alloc,loader,chrono,either,indexmap,phf
+          cargo test -p rquickjs --features turbo,full-async,parallel,rust-alloc
+
+  turbo-prebuilt-sdk:
+    name: Turbo Prebuilt SDK (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS ARM64
+            runner: macos-latest
+            expect_backend: MACOS_ARM64
+          - label: Windows x86-64 MSVC
+            runner: windows-latest
+            expect_backend: WIN_X86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+
+      - name: Test rquickjs-core + rquickjs (auto-downloaded prebuilt SDK)
+        env:
+          QUICKJS_TURBO_EXPECT_BACKEND: ${{ matrix.expect_backend }}
+        run: |
+          cargo test -p rquickjs-core --features turbo,futures,parallel,rust-alloc,loader,chrono,either,indexmap,phf
+          cargo test -p rquickjs --features turbo,full-async,parallel,rust-alloc

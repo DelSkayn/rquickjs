@@ -1,4 +1,6 @@
 #![allow(clippy::uninlined_format_args)]
+#[cfg(feature = "turbo")]
+mod build_turbo;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -91,6 +93,7 @@ fn get_wasi_sdk_path() -> PathBuf {
         .unwrap_or_else(download_wasi_sdk)
 }
 
+#[cfg_attr(feature = "turbo", allow(unreachable_code))]
 fn main() {
     #[cfg(feature = "logging")]
     pretty_env_logger::init();
@@ -111,6 +114,7 @@ fn main() {
         "dump-promise",
         "dump-read-object",
         "disable-assertions",
+        "turbo",
     ];
 
     for feature in &features {
@@ -122,6 +126,12 @@ fn main() {
 
     let out_dir = env::var("OUT_DIR").expect("No OUT_DIR env var is set by cargo");
     let out_dir = Path::new(&out_dir);
+
+    #[cfg(feature = "turbo")]
+    {
+        build_turbo::build(src_dir, out_dir);
+        return;
+    }
 
     let header_files = [
         "builtin-array-fromasync.h",
