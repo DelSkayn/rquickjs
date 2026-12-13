@@ -284,6 +284,42 @@ mod test {
         });
     }
 
+    // std threads are not available on wasm32-wasip1/wasip2.
+    #[cfg_attr(target_arch = "wasm32", ignore)]
+    #[test]
+    fn stack_limit_applies_to_reentrant_calls() {
+        use crate::{CatchResultExt, Function};
+
+        fn reenter<'js>(f: Function<'js>, n: i32) -> crate::Result<i32> {
+            f.call((f.clone(), n + 1))
+        }
+
+        // Plenty of native stack, so the QuickJS limit has to trip first.
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(|| {
+                let rt = Runtime::new().unwrap();
+                rt.set_max_stack_size(256 * 1024);
+                let ctx = crate::Context::full(&rt).unwrap();
+                ctx.with(|ctx| {
+                    ctx.globals()
+                        .set("reenter", Function::new(ctx.clone(), reenter).unwrap())
+                        .unwrap();
+                    let res = ctx
+                        .eval::<std::string::String, _>(
+                            r#"function g(self, n) { return reenter(self, n); }
+                            try { reenter(g, 0); "no error" } catch (e) { e.name }"#,
+                        )
+                        .catch(&ctx)
+                        .unwrap();
+                    assert_eq!(res, "RangeError");
+                });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn context_dropped_while_lock_held() {
         let rt = Runtime::new().unwrap();
