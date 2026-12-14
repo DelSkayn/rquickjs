@@ -19,6 +19,8 @@ mod test;
 pub use spawner::DriveFuture;
 
 use alloc::boxed::Box;
+#[cfg(feature = "turbo")]
+pub use base::TurboInfo;
 pub use base::{Runtime, WeakRuntime};
 pub use job_error::JobError;
 pub use userdata::{UserDataError, UserDataGuard};

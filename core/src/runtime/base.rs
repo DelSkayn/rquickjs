@@ -12,6 +12,20 @@ use alloc::{ffi::CString, vec::Vec};
 #[cfg(feature = "parallel")]
 use std::sync::mpsc::{self, Sender};
 
+/// Read-only diagnostics reported by the QuickJS-Turbo backend.
+#[cfg(feature = "turbo")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurboInfo {
+    pub backend: i32,
+    pub backend_name: alloc::string::String,
+    pub native_vm_compiled: bool,
+    pub native_vm_active: bool,
+    pub own_bytecode_tail_on: bool,
+    pub property_ic_enabled: bool,
+    pub hybrid_gc_compiled: bool,
+    pub pregenerated_asm: bool,
+}
+
 /// A weak handle to the runtime.
 ///
 /// Holding onto this struct does not prevent the runtime from being dropped.
@@ -208,6 +222,13 @@ impl Runtime {
     pub fn is_job_pending(&self) -> bool {
         self.inner.lock().is_job_pending()
     }
+
+    /// Query runtime diagnostics from the QuickJS-Turbo backend.
+    #[cfg(feature = "turbo")]
+    #[cfg_attr(feature = "doc-cfg", doc(cfg(feature = "turbo")))]
+    pub fn turbo_info(&self) -> Option<TurboInfo> {
+        unsafe { self.inner.lock().turbo_info() }
+    }
 }
 
 // Since all functions which use runtime are behind a mutex
@@ -322,5 +343,23 @@ mod test {
 
         holder.join().unwrap();
         drop(rt);
+    }
+
+    #[test]
+    #[cfg(feature = "turbo")]
+    fn turbo_backend_is_active() {
+        let rt = Runtime::new().unwrap();
+        let info = rt.turbo_info().expect("QJS_GetTurboInfo should succeed");
+        assert!(
+            !info.backend_name.is_empty(),
+            "QuickJS-Turbo backend name must not be empty"
+        );
+        if let Ok(expected) = std::env::var("QUICKJS_TURBO_EXPECT_BACKEND") {
+            assert_eq!(info.backend_name, expected);
+            assert!(
+                info.native_vm_active,
+                "expected native ASM VM active for {expected}, got {info:?}"
+            );
+        }
     }
 }

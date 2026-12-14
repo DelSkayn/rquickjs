@@ -326,6 +326,33 @@ impl RawRuntime {
         stats.assume_init()
     }
 
+    /// Query runtime diagnostics from the QuickJS-Turbo backend.
+    #[cfg(feature = "turbo")]
+    pub unsafe fn turbo_info(&self) -> Option<crate::runtime::TurboInfo> {
+        let mut raw: qjs::turbo::QJSTurboInfo = mem::zeroed();
+        raw.struct_size = mem::size_of::<qjs::turbo::QJSTurboInfo>() as u32;
+        if qjs::turbo::QJS_GetTurboInfo(self.rt.as_ptr(), &mut raw) != 0 {
+            return None;
+        }
+        let backend_name = if raw.backend_name.is_null() {
+            alloc::string::String::new()
+        } else {
+            core::ffi::CStr::from_ptr(raw.backend_name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        Some(crate::runtime::TurboInfo {
+            backend: raw.backend,
+            backend_name,
+            native_vm_compiled: raw.native_vm_compiled != 0,
+            native_vm_active: raw.native_vm_active != 0,
+            own_bytecode_tail_on: raw.own_bytecode_tail_on != 0,
+            property_ic_enabled: raw.property_ic_enabled != 0,
+            hybrid_gc_compiled: raw.hybrid_gc_compiled != 0,
+            pregenerated_asm: raw.pregenerated_asm != 0,
+        })
+    }
+
     #[allow(clippy::unnecessary_cast)]
     pub unsafe fn set_promise_hook(&mut self, hook: Option<PromiseHook>) {
         unsafe extern "C" fn promise_hook_wrapper(

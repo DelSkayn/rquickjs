@@ -57,6 +57,9 @@ pub use context::MultiWith;
 #[cfg(feature = "futures")]
 #[cfg_attr(feature = "doc-cfg", doc(cfg(feature = "futures")))]
 pub use runtime::AsyncRuntime;
+#[cfg(feature = "turbo")]
+#[cfg_attr(feature = "doc-cfg", doc(cfg(feature = "turbo")))]
+pub use runtime::TurboInfo;
 pub use value::{
     ArrayBuffer, ArrayBufferSource, Iterable, IterableFn, JsIterator, TypedArray, U8Clamped,
 };

@@ -62,6 +62,10 @@
 //!
 //! - `disable-assertions` compiles QuickJS with assertions stripped out.
 //!
+//! - `turbo` links the optional [QuickJS-Turbo](https://github.com/rowanellis-113/quickjs-turbo)
+//! native AOT ASM VM backend instead of the bundled QuickJS-NG C interpreter, and exposes
+//! `TurboInfo` via `Runtime::turbo_info` / `AsyncRuntime::turbo_info`.
+//!
 //! ## Extra types
 //!
 //! This crate has support for conversion of many Rust types like [`Option`],
