@@ -415,6 +415,9 @@ where
     }
 
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "android" {
+        println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_ARCH");
+        println!("cargo:rerun-if-env-changed=ANDROID_PLATFORM");
+
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
         let arch = if arch == "x86" { "i686" } else { &arch };
 
