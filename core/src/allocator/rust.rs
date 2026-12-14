@@ -25,8 +25,15 @@ const fn max(a: usize, b: usize) -> usize {
 const HEADER_SIZE: usize = max(mem::size_of::<Header>(), ALLOC_ALIGN);
 
 #[inline]
-fn round_size(size: usize) -> usize {
-    size.div_ceil(ALLOC_ALIGN) * ALLOC_ALIGN
+fn round_size(size: usize) -> Option<usize> {
+    size.checked_next_multiple_of(ALLOC_ALIGN)
+}
+
+/// Size of the backing allocation for a payload of `size` bytes, or `None` on overflow.
+#[inline]
+fn padded_size(size: usize) -> Option<(usize, usize)> {
+    let size = round_size(size)?;
+    Some((size, size.checked_add(HEADER_SIZE)?))
 }
 
 /// The allocator which uses Rust global allocator
@@ -38,10 +45,9 @@ unsafe impl Allocator for RustAllocator {
             return ptr::null_mut();
         }
 
-        let total_size = count.checked_mul(size).expect("overflow");
-        let total_size = round_size(total_size);
-
-        let alloc_size = HEADER_SIZE + total_size;
+        let Some((total_size, alloc_size)) = count.checked_mul(size).and_then(padded_size) else {
+            return ptr::null_mut();
+        };
 
         let layout = if let Ok(layout) = Layout::from_size_align(alloc_size, ALLOC_ALIGN) {
             layout
@@ -62,8 +68,9 @@ unsafe impl Allocator for RustAllocator {
     }
 
     fn alloc(&mut self, size: usize) -> *mut u8 {
-        let size = round_size(size);
-        let alloc_size = size + HEADER_SIZE;
+        let Some((size, alloc_size)) = padded_size(size) else {
+            return ptr::null_mut();
+        };
 
         let layout = if let Ok(layout) = Layout::from_size_align(alloc_size, ALLOC_ALIGN) {
             layout
@@ -92,14 +99,14 @@ unsafe impl Allocator for RustAllocator {
     }
 
     unsafe fn realloc(&mut self, ptr: *mut u8, new_size: usize) -> *mut u8 {
-        let new_size = round_size(new_size);
+        let Some((new_size, new_alloc_size)) = padded_size(new_size) else {
+            return ptr::null_mut();
+        };
 
         let ptr = ptr.sub(HEADER_SIZE);
         let alloc_size = ptr.cast::<Header>().read().size + HEADER_SIZE;
 
         let layout = Layout::from_size_align_unchecked(alloc_size, ALLOC_ALIGN);
-
-        let new_alloc_size = new_size + HEADER_SIZE;
 
         let ptr = alloc::realloc(ptr, layout, new_alloc_size);
 
@@ -198,5 +205,21 @@ mod test {
         // So the gc must have collected atleast some of the recursive objects if the difference is
         // smaller then number of objects created.
         assert!(after.saturating_sub(before) < 100_000)
+    }
+
+    #[test]
+    fn oversized_requests_return_null() {
+        let mut a = RustAllocator;
+        assert!(a.alloc(usize::MAX).is_null());
+        assert!(a.alloc(usize::MAX - 11).is_null());
+        assert!(a.calloc(usize::MAX, 2).is_null());
+        assert!(a.calloc(1, usize::MAX - 11).is_null());
+        unsafe {
+            let p = a.alloc(16);
+            assert!(!p.is_null());
+            assert!(a.realloc(p, usize::MAX - 11).is_null());
+            // a failed realloc leaves the original block valid
+            a.dealloc(p);
+        }
     }
 }
