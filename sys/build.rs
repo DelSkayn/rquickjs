@@ -414,6 +414,13 @@ where
         builder = builder.clang_arg("-fvisibility=default");
     }
 
+    if env::var("CARGO_CFG_TARGET_OS").unwrap() == "android" {
+        let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
+        let arch = if arch == "x86" { "i686" } else { &arch };
+        let api_version = env::var("ANDROID_PLATFORM").unwrap();
+        builder = builder.clang_arg(format!("--target={arch}-linux-android{api_version}"));
+    }
+
     let bindings = builder.generate().expect("Unable to generate bindings");
 
     let bindings_file = out_dir.join("bindings.rs");
