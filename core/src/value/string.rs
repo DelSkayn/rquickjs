@@ -80,9 +80,10 @@ impl<'js> CString<'js> {
             qjs::JS_ToCStringLen(string.0.ctx.as_ptr(), len.as_mut_ptr(), string.as_raw())
         };
         if ptr.is_null() {
-            // Might not ever happen but I am not 100% sure
-            // so just incase check it.
-            return Err(Error::Unknown);
+            // QuickJS returns NULL after throwing, e.g. an out of memory
+            // exception while allocating the UTF-8 buffer, and leaves that
+            // exception pending on the context.
+            return Err(Error::Exception);
         }
         let len = unsafe { len.assume_init() };
         Ok(Self {
@@ -206,6 +207,21 @@ mod test {
         test_with(|ctx| {
             let s: String = ctx.eval(" 'foo bar baz' ").unwrap();
             assert_eq!(s.to_string().unwrap(), "foo bar baz");
+        });
+    }
+
+    #[test]
+    fn to_string_out_of_memory_is_exception() {
+        let rt = Runtime::new().unwrap();
+        rt.set_memory_limit(10 * 1024 * 1024);
+        let ctx = Context::full(&rt).unwrap();
+        ctx.with(|ctx| {
+            // The UTF-8 conversion buffer (3 bytes per wide char) does not fit
+            // under the limit, so QuickJS throws an out-of-memory exception.
+            let s: String = ctx.eval(r#""a".repeat(3_000_000) + "\u2019""#).unwrap();
+            let err = s.to_string().unwrap_err();
+            assert!(matches!(err, Error::Exception), "got: {err:?}");
+            assert!(ctx.has_exception());
         });
     }
 
