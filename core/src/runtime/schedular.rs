@@ -1,8 +1,14 @@
 use alloc::sync::Arc;
 use core::{
-    cell::Cell, future::Future, mem::offset_of, pin::Pin, sync::atomic::Ordering, task::Context,
+    cell::Cell,
+    future::Future,
+    mem::offset_of,
+    pin::Pin,
+    sync::atomic::{fence, Ordering},
+    task::Context,
 };
 
+mod arena;
 mod notify;
 mod queue;
 mod task;
@@ -79,14 +85,12 @@ impl Schedular {
     where
         F: Future<Output = ()>,
     {
-        let queue = Arc::downgrade(&self.ready);
-
         // These should always be the same as task has a repr(C);
         assert_eq!(offset_of!(Task<F>, head), offset_of!(Task<u8>, head));
         assert_eq!(offset_of!(Task<F>, body), offset_of!(Task<u8>, body));
 
         // Starts out queued, so wakes before the first poll are no-ops.
-        let task = ErasedTask::new(Arc::new(Task::new(queue, f)));
+        let task = Task::allocate(self.ready.clone(), f);
         self.push_task_to_all(task.clone());
         Pin::new_unchecked(&*self.ready).push(ErasedTask::into_ptr(task).as_node_ptr());
         self.len.set(self.len.get() + 1);
@@ -159,7 +163,11 @@ impl Schedular {
         let _reset = Defer::new((), |_| self.pollers_notified.set(false));
 
         if self.is_empty() {
-            // No tasks, nothing to be done.
+            // Tasks own a reference to the queue, so a single one means no task memory is in use.
+            if Arc::strong_count(&self.ready) == 1 {
+                fence(Ordering::Acquire);
+                self.ready.arena().trim();
+            }
             return SchedularPoll::Empty;
         }
 
@@ -327,6 +335,49 @@ mod test {
         listener.register(&mut Context::from_waker(&waker));
         unsafe { schedular.push(async {}) };
         assert_eq!(wakes(), 2);
+    }
+
+    fn stores_waker(slot: Rc<RefCell<Option<Waker>>>) -> impl Future<Output = ()> {
+        poll_fn(move |cx| {
+            *slot.borrow_mut() = Some(cx.waker().clone());
+            Poll::Pending
+        })
+    }
+
+    #[test]
+    fn arena_is_trimmed_once_no_waker_holds_a_task() {
+        let schedular = Schedular::new();
+        let slot = Rc::new(RefCell::new(None));
+        unsafe { schedular.push(stores_waker(slot.clone())) };
+        poll_once(&schedular);
+        schedular.clear();
+
+        assert!(matches!(poll_once(&schedular), SchedularPoll::Empty));
+        assert_eq!(schedular.ready.arena().chunk_count(), 1);
+
+        drop(slot.borrow_mut().take());
+        assert!(matches!(poll_once(&schedular), SchedularPoll::Empty));
+        assert_eq!(schedular.ready.arena().chunk_count(), 0);
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn waker_outliving_the_schedular_keeps_its_task_alive() {
+        let schedular = Schedular::new();
+        let slot = Rc::new(RefCell::new(None));
+        unsafe { schedular.push(stores_waker(slot.clone())) };
+        poll_once(&schedular);
+        let waker = slot.borrow_mut().take().unwrap();
+        drop(schedular);
+
+        std::thread::spawn(move || {
+            waker.wake_by_ref();
+            let owned = waker.clone();
+            owned.wake();
+            drop(waker);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
