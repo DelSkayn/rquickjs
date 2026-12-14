@@ -417,7 +417,14 @@ where
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "android" {
         let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
         let arch = if arch == "x86" { "i686" } else { &arch };
-        let api_version = env::var("ANDROID_PLATFORM").unwrap();
+
+        let api_version = env::var("ANDROID_PLATFORM").unwrap_or_else(|_| "24".to_string());
+        let api_version = api_version
+            .trim()
+            .trim_start_matches("android-")
+            .parse::<u32>()
+            .unwrap();
+
         builder = builder.clang_arg(format!("--target={arch}-linux-android{api_version}"));
     }
 
