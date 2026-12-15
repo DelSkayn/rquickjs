@@ -1,0 +1,109 @@
+name: CI for Android (Termux)
+
+on:
+  push:
+    branches:
+      - "feat/android-build"
+
+env:
+  ANDROID_PLATFORM: 24
+
+jobs:
+
+  # ------------
+  android-build:
+
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+          - abi: x86_64
+            target: x86_64-linux-android
+          - abi: x86
+            target: i686-linux-android
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build (release)
+        run: |
+          cargo ndk \
+            --target ${{ matrix.abi }} \
+            --platform ${{ env.ANDROID_PLATFORM }} \
+            build \
+            --release \
+            --features bindgen
+
+  # ------------------
+  android-test-x86_64:
+
+    runs-on: ubuntu-latest
+    needs: android-build
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: x86_64
+            target: x86_64-linux-android
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build test executable (rquickjs-core)
+        run: |
+          cargo ndk \
+            --target ${{ matrix.abi }} \
+            --platform ${{ env.ANDROID_PLATFORM }} \
+            test \
+            --package rquickjs-core \
+            --features bindgen \
+            --no-run
+
+      - name: Locate test executable
+        id: exe
+        run: |
+          EXE=$(find target/ -type f -executable -name "rquickjs_core-*" -printf "%T@ %p\n" | sort -nr | head -n1 | cut -d' ' -f2)
+          echo "path=$EXE" >> "$GITHUB_OUTPUT"
+          echo "Test executable: $EXE"
+
+      - name: Run tests in Termux (Bionic) container
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE":/opt \
+            termux/termux-docker:${{ matrix.abi }} \
+            "/opt/${{ steps.exe.outputs.path }}"
