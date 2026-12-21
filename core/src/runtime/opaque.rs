@@ -26,6 +26,17 @@ use super::{
 #[cfg(feature = "futures")]
 use core::{future::Future, task::Context};
 
+/// Guard returned by [`RuntimeOpaque::enter_engine`].
+#[cfg(feature = "parallel")]
+pub(crate) struct EngineCall<'a>(&'a Cell<usize>);
+
+#[cfg(feature = "parallel")]
+impl Drop for EngineCall<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
 /// Opaque book keeping data for Rust.
 pub(crate) struct RuntimeOpaque<'js> {
     /// Used to carry a panic if a callback triggered one.
@@ -58,6 +69,10 @@ pub(crate) struct RuntimeOpaque<'js> {
 
     exotic_methods: ExoticMethodsHolder,
 
+    /// How many calls into the engine are currently on the stack.
+    #[cfg(feature = "parallel")]
+    engine_depth: Cell<usize>,
+
     _marker: PhantomData<&'js ()>,
 }
 
@@ -86,6 +101,9 @@ impl<'js> RuntimeOpaque<'js> {
             spawner: None,
 
             exotic_methods: ExoticMethodsHolder::new(),
+
+            #[cfg(feature = "parallel")]
+            engine_depth: Cell::new(0),
         }
     }
 
@@ -142,6 +160,31 @@ impl<'js> RuntimeOpaque<'js> {
 
     pub unsafe fn from_runtime_ptr<'a>(rt: *mut qjs::JSRuntime) -> &'a Self {
         &*(qjs::JS_GetRuntimeOpaque(rt).cast::<Self>())
+    }
+
+    /// Mark the start of a call into the engine, returning a guard which marks its end when
+    /// dropped.
+    ///
+    /// The runtime may have moved to another thread since it was last used, so the stack top is
+    /// refreshed before running JS. This is only done for the outermost call: a nested call
+    /// (JS calling Rust calling JS) runs further down the same stack, and moving the stack top
+    /// there would let the stack grow past the limit set with `set_max_stack_size`.
+    ///
+    /// The guard is only held across synchronous QuickJS FFI calls (never across `.await` points
+    /// or scheduler yields), so when an async task yields and resumes on a different thread,
+    /// `engine_depth` is `0` and the next entry into the engine refreshes the stack top.
+    ///
+    /// # Safety
+    /// `rt` must point to a live runtime whose lock is held for the entire
+    /// lifetime of the returned guard.
+    #[cfg(feature = "parallel")]
+    pub unsafe fn enter_engine<'a>(rt: *mut qjs::JSRuntime) -> EngineCall<'a> {
+        let depth = &RuntimeOpaque::<'a>::from_runtime_ptr(rt).engine_depth;
+        if depth.get() == 0 {
+            qjs::JS_UpdateStackTop(rt);
+        }
+        depth.set(depth.get() + 1);
+        EngineCall(depth)
     }
 
     #[cfg(feature = "futures")]

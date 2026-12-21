@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `set_max_stack_size` now clamps limits above 16 MiB to 16 MiB instead of disabling the stack check, so runaway recursion throws a `RangeError` rather than overflowing the native stack.
 - Fixed `IntoJs` converting some large `u32`, `u64`, and `usize` values to negative JavaScript numbers.
 - `FromJs` for `i32` now returns an `Overflow`/`Underflow` error for numbers outside the `i32` range, like the other integer types, instead of clamping them.
+- With the `parallel` feature, `set_max_stack_size` is now enforced when Rust functions call back into JavaScript. Nested calls no longer reset the stack top, so deep re-entrant recursion throws a `RangeError` instead of overflowing the native stack.
 
 ### Security
 
