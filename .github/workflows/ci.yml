@@ -463,9 +463,6 @@ jobs:
           toolchain: stable
           cache: false
 
-      - name: Install comparison tool
-        run: cargo install critcmp --locked --version 0.1.8
-
       - name: Compare benchmarks
         env:
           BENCHMARK_FEATURES: ${{ matrix.features }}

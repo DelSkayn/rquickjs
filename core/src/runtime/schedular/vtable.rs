@@ -1,9 +1,10 @@
-use alloc::sync::Arc;
+use alloc::alloc::Layout;
 use core::{
     future::Future,
     mem::ManuallyDrop,
     pin::Pin,
-    ptr::NonNull,
+    ptr::{self, NonNull},
+    sync::atomic::{fence, Ordering},
     task::{Context, Poll},
 };
 
@@ -13,7 +14,6 @@ use super::Task;
 pub(crate) struct VTable {
     pub(crate) task_drive: unsafe fn(NonNull<Task<()>>, cx: &mut Context) -> Poll<()>,
     pub(crate) task_decr: unsafe fn(NonNull<Task<()>>),
-    pub(crate) task_incr: unsafe fn(NonNull<Task<()>>),
     pub(crate) task_drop: unsafe fn(NonNull<Task<()>>),
 }
 
@@ -27,7 +27,6 @@ impl VTable {
             const V_TABLE: VTable = VTable {
                 task_decr: VTable::decr::<F>,
                 task_drive: VTable::drive::<F>,
-                task_incr: VTable::incr::<F>,
                 task_drop: VTable::drop::<F>,
             };
         }
@@ -36,11 +35,15 @@ impl VTable {
     }
 
     unsafe fn decr<F: Future<Output = ()>>(ptr: NonNull<Task<()>>) {
-        Arc::decrement_strong_count(ptr.cast::<Task<F>>().as_ptr())
-    }
-
-    unsafe fn incr<F: Future<Output = ()>>(ptr: NonNull<Task<()>>) {
-        Arc::increment_strong_count(ptr.cast::<Task<F>>().as_ptr())
+        let task = ptr.cast::<Task<F>>().as_ptr();
+        if (*task).body.refs.fetch_sub(1, Ordering::Release) != 1 {
+            return;
+        }
+        fence(Ordering::Acquire);
+        // The future was dropped when the task finished, so the queue is the only field left to
+        // drop. It outlives the free, as it owns the arena.
+        let queue = ptr::read(&(*task).body.queue);
+        queue.arena().free(ptr.cast(), Layout::new::<Task<F>>());
     }
 
     unsafe fn drive<F: Future<Output = ()>>(ptr: NonNull<Task<()>>, cx: &mut Context) -> Poll<()> {
