@@ -290,13 +290,23 @@ mod test {
     fn stack_limit_applies_to_reentrant_calls() {
         use crate::{CatchResultExt, Function};
 
+        const MAX_DEPTH: i32 = 128;
+
         fn reenter<'js>(f: Function<'js>, n: i32) -> crate::Result<i32> {
+            // Ensure each reentrant frame consumes >= 4 KiB even in release
+            // builds so the 256 KiB QuickJS limit trips well below MAX_DEPTH,
+            // while MAX_DEPTH bounds recursion safely inside the 16 MiB native
+            // stack if stack-limit enforcement regresses.
+            let _pad = std::hint::black_box([0u8; 4096]);
+            if n >= MAX_DEPTH {
+                return Ok(n);
+            }
             f.call((f.clone(), n + 1))
         }
 
         // Plenty of native stack, so the QuickJS limit has to trip first.
         std::thread::Builder::new()
-            .stack_size(8 << 20)
+            .stack_size(16 << 20)
             .spawn(|| {
                 let rt = Runtime::new().unwrap();
                 rt.set_max_stack_size(256 * 1024);

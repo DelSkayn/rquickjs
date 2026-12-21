@@ -170,8 +170,13 @@ impl<'js> RuntimeOpaque<'js> {
     /// (JS calling Rust calling JS) runs further down the same stack, and moving the stack top
     /// there would let the stack grow past the limit set with `set_max_stack_size`.
     ///
+    /// The guard is only held across synchronous QuickJS FFI calls (never across `.await` points
+    /// or scheduler yields), so when an async task yields and resumes on a different thread,
+    /// `engine_depth` is `0` and the next entry into the engine refreshes the stack top.
+    ///
     /// # Safety
-    /// `rt` must point to a live runtime whose lock is held.
+    /// `rt` must point to a live runtime whose lock is held for the entire
+    /// lifetime of the returned guard.
     #[cfg(feature = "parallel")]
     pub unsafe fn enter_engine<'a>(rt: *mut qjs::JSRuntime) -> EngineCall<'a> {
         let depth = &RuntimeOpaque::<'a>::from_runtime_ptr(rt).engine_depth;
