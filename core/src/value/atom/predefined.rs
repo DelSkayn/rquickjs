@@ -420,6 +420,10 @@ pub enum PredefinedAtom {
     SymbolSpecies = qjs::JS_ATOM_Symbol_species as u32,
     /// "Symbol.unscopables"
     SymbolUnscopables = qjs::JS_ATOM_Symbol_unscopables as u32,
+    /// "Symbol.dispose"
+    SymbolDispose = qjs::JS_ATOM_Symbol_dispose as u32,
+    /// "Symbol.asyncDispose"
+    SymbolAsyncDispose = qjs::JS_ATOM_Symbol_asyncDispose as u32,
 }
 
 impl PredefinedAtom {
@@ -438,6 +442,8 @@ impl PredefinedAtom {
                 | PredefinedAtom::SymbolHasInstance
                 | PredefinedAtom::SymbolSpecies
                 | PredefinedAtom::SymbolUnscopables
+                | PredefinedAtom::SymbolDispose
+                | PredefinedAtom::SymbolAsyncDispose
         )
     }
 
@@ -649,13 +655,15 @@ impl PredefinedAtom {
             PredefinedAtom::SymbolHasInstance => "Symbol.hasInstance",
             PredefinedAtom::SymbolSpecies => "Symbol.species",
             PredefinedAtom::SymbolUnscopables => "Symbol.unscopables",
+            PredefinedAtom::SymbolDispose => "Symbol.dispose",
+            PredefinedAtom::SymbolAsyncDispose => "Symbol.asyncDispose",
         }
     }
 }
 
 #[cfg(test)]
 mod test {
-    use crate::{Atom, Context, IntoAtom, Runtime};
+    use crate::{test_with, Atom, Context, IntoAtom, Runtime, Symbol};
 
     use super::PredefinedAtom;
     #[test]
@@ -862,6 +870,8 @@ mod test {
             PredefinedAtom::SymbolHasInstance,
             PredefinedAtom::SymbolSpecies,
             PredefinedAtom::SymbolUnscopables,
+            PredefinedAtom::SymbolDispose,
+            PredefinedAtom::SymbolAsyncDispose,
         ];
 
         let rt = Runtime::new().unwrap();
@@ -884,6 +894,22 @@ mod test {
                     predef.to_str()
                 )
             }
+        })
+    }
+
+    #[test]
+    fn dispose_symbols() {
+        test_with(|ctx| {
+            let dispose: Symbol = ctx.eval("Symbol.dispose").unwrap();
+            let async_dispose: Symbol = ctx.eval("Symbol.asyncDispose").unwrap();
+
+            let atom = PredefinedAtom::SymbolDispose.into_atom(&ctx).unwrap();
+            assert_eq!(atom, dispose.as_atom());
+            let atom = PredefinedAtom::SymbolAsyncDispose.into_atom(&ctx).unwrap();
+            assert_eq!(atom, async_dispose.as_atom());
+
+            assert!(PredefinedAtom::SymbolDispose.is_symbol());
+            assert!(PredefinedAtom::SymbolAsyncDispose.is_symbol());
         })
     }
 }
