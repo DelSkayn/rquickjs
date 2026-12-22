@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `PredefinedAtom::SymbolDispose`, `PredefinedAtom::SymbolAsyncDispose`, `Symbol::dispose` and `Symbol::async_dispose` for the `Symbol.dispose` and `Symbol.asyncDispose` well-known symbols.
+
 ### Changed
 
 - The scheduler polls futures with a borrowed waker, avoiding a reference count update on every poll.
