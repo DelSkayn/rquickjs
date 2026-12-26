@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `set_max_stack_size` now clamps limits above 16 MiB to 16 MiB instead of disabling the stack check, so runaway recursion throws a `RangeError` rather than overflowing the native stack.
 - Fixed `IntoJs` converting some large `u32`, `u64`, and `usize` values to negative JavaScript numbers.
 - `FromJs` for `i32` now returns an `Overflow`/`Underflow` error for numbers outside the `i32` range, like the other integer types, instead of clamping them.
+- `set_memory_limit` now accounts for large allocations on `wasm32-unknown-unknown` with the default allocator.
 
 ### Security
 

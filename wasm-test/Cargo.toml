@@ -8,8 +8,12 @@ description = "wasm32-unknown-unknown smoke harness for rquickjs, driven by wasm
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = ["rust-alloc"]
+rust-alloc = ["rquickjs/rust-alloc"]
+
 [dependencies]
-rquickjs = { path = "..", default-features = false, features = ["rust-alloc"] }
+rquickjs = { path = "..", default-features = false }
 
 [profile.release]
 opt-level = "z"
