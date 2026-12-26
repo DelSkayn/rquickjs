@@ -1,7 +1,7 @@
 #![allow(clippy::uninlined_format_args)]
 use std::{
-    env, fs,
-    path::{Path, PathBuf},
+    env, fs, io,
+    path::{self, Path, PathBuf},
     process::{self},
 };
 
@@ -210,8 +210,7 @@ fn main() {
 
     if is_wasm_unknown {
         println!("cargo:rerun-if-changed=vendor/wasi-libc/include");
-        let vendor_include = Path::new("vendor/wasi-libc/include")
-            .canonicalize()
+        let vendor_include = absolute_dir("vendor/wasi-libc/include")
             .expect("vendor/wasi-libc/include is missing; run scripts/vendor-wasm-libc.sh");
         let flag = format!("-isystem{}", vendor_include.display());
         builder.flag(&flag);
@@ -220,9 +219,7 @@ fn main() {
         // quickjs now includes <fcntl.h> unconditionally; the vendored wasi-libc
         // headers have no such header and no O_* flags are used under EMSCRIPTEN.
         println!("cargo:rerun-if-changed=wasm-shim/include");
-        let shim_include = Path::new("wasm-shim/include")
-            .canonicalize()
-            .expect("wasm-shim/include is missing");
+        let shim_include = absolute_dir("wasm-shim/include").expect("wasm-shim/include is missing");
         let flag = format!("-isystem{}", shim_include.display());
         builder.flag(&flag);
         bindgen_cflags.push(flag);
@@ -283,8 +280,7 @@ fn main() {
     // Emitted after `compile` so `-lquickjs` precedes `-lc` on the link line.
     if is_wasm_unknown {
         println!("cargo:rerun-if-changed=vendor/wasi-libc/lib/libc.a");
-        let vendor_lib = Path::new("vendor/wasi-libc/lib")
-            .canonicalize()
+        let vendor_lib = absolute_dir("vendor/wasi-libc/lib")
             .expect("vendor/wasi-libc/lib is missing; run scripts/vendor-wasm-libc.sh");
         println!("cargo:rustc-link-search=native={}", vendor_lib.display());
         println!("cargo:rustc-link-lib=static=c");
@@ -298,6 +294,13 @@ fn main() {
     if !has_atomic64 && target_os == "linux" {
         println!("cargo:rustc-link-lib=atomic");
     }
+}
+
+/// Absolute path of an existing directory. Not `canonicalize`: on Windows that returns a
+/// `\\?\` path, and clang can't find nested includes like `<bits/alltypes.h>` through one.
+fn absolute_dir(path: &str) -> io::Result<PathBuf> {
+    fs::metadata(path)?;
+    path::absolute(path)
 }
 
 fn feature_to_cargo(name: impl AsRef<str>) -> String {
