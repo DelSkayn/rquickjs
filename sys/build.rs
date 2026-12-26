@@ -209,6 +209,11 @@ fn main() {
     }
 
     if is_wasm_unknown {
+        // cutils.h only calls malloc_usable_size on the platforms it lists and
+        // returns 0 elsewhere, which leaves large allocations out of the memory
+        // limit. __GLIBC__ affects nothing else in the sources built here.
+        defines.push(("__GLIBC__".into(), None));
+
         println!("cargo:rerun-if-changed=vendor/wasi-libc/include");
         let vendor_include = Path::new("vendor/wasi-libc/include")
             .canonicalize()
