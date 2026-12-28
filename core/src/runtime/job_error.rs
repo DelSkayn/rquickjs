@@ -11,14 +11,21 @@ use core::{
     fmt,
     mem::MaybeUninit,
     result::Result as StdResult,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{self, Ordering},
 };
 
 use super::opaque::RuntimeOpaque;
 use crate::{qjs, Ctx, Error, Persistent, Result, Value};
 
+#[cfg(target_has_atomic = "64")]
+type AtomicId = atomic::AtomicU64;
+/// Targets such as armv5te have no 64-bit atomics. Ids repeat there after 2^32
+/// failed jobs, so a token could then resolve to another exception.
+#[cfg(not(target_has_atomic = "64"))]
+type AtomicId = atomic::AtomicUsize;
+
 /// Process-wide ids so a token can never resolve to another runtime's error.
-static NEXT_JOB_ERROR_ID: AtomicU64 = AtomicU64::new(0);
+static NEXT_JOB_ERROR_ID: AtomicId = AtomicId::new(0);
 
 /// Retain enough failures that concurrently driven contexts can each keep one.
 /// The oldest is evicted once the queue is full, so memory stays bounded.
@@ -171,7 +178,8 @@ unsafe fn failed_job(rt: *mut qjs::JSRuntime, ctx: *mut qjs::JSContext) -> JobEr
     }
 
     let value = Value::from_js_value(ctx.clone(), exception);
-    let id = NEXT_JOB_ERROR_ID.fetch_add(1, Ordering::Relaxed);
+    #[allow(clippy::unnecessary_cast)] // `AtomicId` is not 64 bits wide on all targets.
+    let id = NEXT_JOB_ERROR_ID.fetch_add(1, Ordering::Relaxed) as u64;
     unsafe { opaque.capture_job_error(id, &ctx, value) }
 }
 
