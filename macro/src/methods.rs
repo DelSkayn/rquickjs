@@ -10,7 +10,7 @@ use syn::{
 
 use crate::{
     attrs::{take_attributes, OptionList, ValueOption},
-    common::{add_js_lifetime, crate_ident, kw, Case, BASE_PREFIX, IMPL_PREFIX},
+    common::{add_js_lifetime, crate_ident, ident_name, kw, Case, BASE_PREFIX, IMPL_PREFIX},
 };
 
 mod accessor;
@@ -65,7 +65,7 @@ pub fn get_class_name(ty: &Type) -> String {
     match ty {
         Type::Array(_) => todo!(),
         Type::Paren(x) => get_class_name(&x.elem),
-        Type::Path(x) => x.path.segments.first().unwrap().ident.to_string(),
+        Type::Path(x) => ident_name(&x.path.segments.first().unwrap().ident),
         Type::Tuple(x) => {
             let name = x
                 .elems

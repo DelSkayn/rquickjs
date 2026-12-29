@@ -7,7 +7,7 @@ use syn::{
 
 use crate::{
     attrs::{take_attributes, OptionList},
-    common::crate_ident,
+    common::{crate_ident, ident_name},
     trace::{ImplConfig, TraceOption},
 };
 
@@ -156,7 +156,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> Result<TokenStream> {
 
     let types = extract_types_need_checking(lt, &input.data)?;
 
-    let const_name = format_ident!("__{}__LT_TYPE_CHECK", name.to_string().to_uppercase());
+    let const_name = format_ident!("__{}__LT_TYPE_CHECK", ident_name(&name).to_uppercase());
 
     let res = quote! {
         const #const_name: () = const {

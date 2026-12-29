@@ -1,6 +1,6 @@
 use convert_case::Casing;
 use proc_macro2::Span;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{
     parse::{Parse, ParseStream},
     parse_quote, Attribute, Error, Ident, LitStr, Path, Result, Token,
@@ -9,7 +9,7 @@ use syn::{
 use crate::{
     attrs::{FlagOption, ValueOption},
     class::{ClassConfig, ClassOption},
-    common::{crate_ident, kw, Case},
+    common::{crate_ident, ident_name, kw, Case},
     function::{FunctionConfig, FunctionOption},
 };
 
@@ -48,10 +48,7 @@ impl ModuleConfig {
     }
 
     pub fn carry_name(&self, name: &Ident) -> Ident {
-        Ident::new(
-            &format!("{}{}", self.prefix.as_deref().unwrap_or("js_"), name),
-            name.span(),
-        )
+        format_ident!("{}{}", self.prefix.as_deref().unwrap_or("js_"), name)
     }
 }
 
@@ -245,7 +242,7 @@ impl ModuleItemConfig {
             return x;
         }
 
-        let name = name.to_string();
+        let name = ident_name(name);
         if let Some(case) = case {
             return name.to_case(case.to_convert_case());
         }

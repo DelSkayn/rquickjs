@@ -8,7 +8,7 @@ use syn::{
 
 use crate::{
     attrs::{take_attributes, FlagOption, OptionList, ValueOption},
-    common::{kw, Case},
+    common::{ident_name, kw, Case},
 };
 
 #[derive(Default, Debug)]
@@ -201,9 +201,9 @@ impl Field {
         let name = if let Some(rename) = self.config.rename.clone() {
             rename
         } else if let Some(case) = case {
-            field.to_string().to_case(case.to_convert_case())
+            ident_name(field).to_case(case.to_convert_case())
         } else {
-            field.to_string()
+            ident_name(field)
         };
 
         quote! {
