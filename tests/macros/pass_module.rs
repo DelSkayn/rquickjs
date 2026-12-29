@@ -53,6 +53,48 @@ mod test_mod {
         }
     }
 
+    /// The class attribute can be used without arguments.
+    #[derive(rquickjs::class::Trace, rquickjs::JsLifetime)]
+    #[rquickjs::class]
+    pub struct Test3 {}
+
+    #[rquickjs::methods]
+    impl Test3 {
+        #[qjs(constructor)]
+        pub fn new() -> Test3 {
+            Test3 {}
+        }
+    }
+
+    impl Default for Test3 {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// Options for the class can also be set with a separate attribute.
+    #[derive(rquickjs::class::Trace, rquickjs::JsLifetime)]
+    #[rquickjs::class]
+    #[qjs(rename = "RenamedTest", rename_all = "camelCase")]
+    pub struct Test4 {
+        #[qjs(get)]
+        some_value: u32,
+    }
+
+    #[rquickjs::methods]
+    impl Test4 {
+        #[qjs(constructor)]
+        pub fn new() -> Test4 {
+            Test4 { some_value: 4 }
+        }
+    }
+
+    impl Default for Test4 {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     /// Two variables exported as `aConstValue` and `aStaticValue` because of the `rename_all` attr.
     pub const A_CONST_VALUE: f32 = 2.0;
     pub static A_STATIC_VALUE: f32 = 2.0;
@@ -126,6 +168,28 @@ pub fn main() {
             let test = new FooBar();
         ",
         )
+        .catch(&ctx)
+        .unwrap();
+
+        Module::evaluate(
+            ctx.clone(),
+            "test3",
+            r"
+            import { Test3, RenamedTest } from 'test';
+            if (Test3.name !== 'Test3') {
+                throw new Error(Test3.name);
+            }
+            if (RenamedTest.name !== 'RenamedTest') {
+                throw new Error(RenamedTest.name);
+            }
+            if (new RenamedTest().someValue !== 4) {
+                throw new Error('someValue');
+            }
+        ",
+        )
+        .catch(&ctx)
+        .unwrap()
+        .finish::<()>()
         .catch(&ctx)
         .unwrap();
     })
