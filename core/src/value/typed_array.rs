@@ -275,7 +275,11 @@ impl<'js, T> TypedArray<'js, T> {
                 len.as_mut_ptr(),
                 stp.as_mut_ptr(),
             );
-            ctx.handle_exception(val).ok()?;
+            if ctx.handle_exception(val).is_err() {
+                // Don't leave the exception for a detached array pending.
+                ctx.catch();
+                return None;
+            }
             Value::from_js_value(ctx.clone(), val)
         };
         let off: usize = unsafe { off.assume_init() }
