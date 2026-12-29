@@ -140,7 +140,12 @@ impl<'js> Declarations<'js> {
     /// This function avoids an extra allocation, having to convert from a rust string into a
     /// null-terminated CStr.
     pub fn declare_c_str(&self, name: &CStr) -> Result<&Self> {
-        unsafe { qjs::JS_AddModuleExport(self.0.ctx.as_ptr(), self.0.as_ptr(), name.as_ptr()) };
+        let res =
+            unsafe { qjs::JS_AddModuleExport(self.0.ctx.as_ptr(), self.0.as_ptr(), name.as_ptr()) };
+        if res < 0 {
+            // A `SyntaxError` if the name was already declared.
+            return Err(self.0.ctx.raise_exception());
+        }
         Ok(self)
     }
 
@@ -767,6 +772,25 @@ mod test {
             assert!(ns.contains_key("Baz").unwrap());
 
             assert_eq!(ns.get::<_, u32>("a").unwrap(), 2u32);
+        });
+    }
+
+    #[test]
+    fn duplicate_export() {
+        struct Duplicate;
+
+        impl ModuleDef for Duplicate {
+            fn declare(declare: &Declarations) -> Result<()> {
+                declare.declare("a")?.declare("a")?;
+                Ok(())
+            }
+        }
+
+        test_with(|ctx| {
+            let res = Module::declare_def::<Duplicate, _>(ctx.clone(), "duplicate");
+            assert!(matches!(res, Err(Error::Exception)));
+            let error = Exception::from_value(ctx.catch()).unwrap();
+            assert_eq!(error.message().unwrap(), "duplicate exported name 'a'");
         });
     }
 }
