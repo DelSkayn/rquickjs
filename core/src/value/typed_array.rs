@@ -5,7 +5,7 @@ use crate::{
     Value,
 };
 use core::{
-    assert, debug_assert_eq, fmt,
+    debug_assert_eq, fmt,
     marker::PhantomData,
     mem::{self, MaybeUninit},
     ops::Deref,
@@ -141,14 +141,40 @@ impl<'js, T> TypedArray<'js, T> {
     }
 
     /// Get the length of the typed array in elements.
+    ///
+    /// Returns 0 if the array is detached.
     pub fn len(&self) -> usize {
-        //Self::get_raw(&self.0).expect("Not a TypedArray").0
         let ctx = &self.0.ctx;
-        let value = self.0.as_js_value();
+        // Don't read the `length` property, as scripts can shadow it.
+        let mut len = MaybeUninit::<qjs::size_t>::uninit();
+        let mut stp = MaybeUninit::<qjs::size_t>::uninit();
+        // Set an unrelated pending exception aside, as a detached array throws a new one.
+        let pending = ctx.has_exception().then(|| ctx.catch());
+        let buf = unsafe {
+            qjs::JS_GetTypedArrayBuffer(
+                ctx.as_ptr(),
+                self.0.as_js_value(),
+                null_mut(),
+                len.as_mut_ptr(),
+                stp.as_mut_ptr(),
+            )
+        };
+        let failed = unsafe { qjs::JS_IsException(buf) };
+        if failed {
+            ctx.catch();
+        }
+        if let Some(pending) = pending {
+            ctx.throw(pending);
+        }
+        if failed {
+            // Detached or out of bounds.
+            return 0;
+        }
         unsafe {
-            let val = qjs::JS_GetProperty(ctx.as_ptr(), value, PredefinedAtom::Length as _);
-            assert!(qjs::JS_IsInt(val));
-            qjs::JS_VALUE_GET_INT(val) as _
+            qjs::JS_FreeValue(ctx.as_ptr(), buf);
+            (len.assume_init() / stp.assume_init())
+                .try_into()
+                .expect(qjs::SIZE_T_ERROR)
         }
     }
 
@@ -605,5 +631,41 @@ mod test {
                 .unwrap();
             assert_eq!(res, 0);
         })
+    }
+
+    #[test]
+    fn len_ignores_shadowed_length() {
+        test_with(|ctx| {
+            for length in ["1", "'a'"] {
+                let val: TypedArray<u16> = ctx
+                    .eval(format!(
+                        "Object.defineProperty(new Uint16Array(4), 'length', {{ value: {length} }})"
+                    ))
+                    .unwrap();
+                assert_eq!(val.len(), 4);
+            }
+        });
+    }
+
+    #[test]
+    fn len_of_views() {
+        test_with(|ctx| {
+            let val: TypedArray<u32> = ctx
+                .eval("new Uint32Array(new ArrayBuffer(16), 4, 2)")
+                .unwrap();
+            assert_eq!(val.len(), 2);
+            let val: TypedArray<u8> = ctx.eval("new Uint8Array(0)").unwrap();
+            assert!(val.is_empty());
+
+            let val = TypedArray::<u16>::new(ctx.clone(), [1u16, 2]).unwrap();
+            val.arraybuffer().unwrap().detach();
+            assert_eq!(val.len(), 0);
+            assert!(!ctx.has_exception());
+
+            // An unrelated exception is kept.
+            ctx.throw(Value::new_int(ctx.clone(), 42));
+            assert_eq!(val.len(), 0);
+            assert_eq!(ctx.catch().as_int(), Some(42));
+        });
     }
 }
