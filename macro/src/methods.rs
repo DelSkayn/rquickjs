@@ -136,11 +136,10 @@ pub(crate) fn expand(options: OptionList<ImplOption>, item: ItemImpl) -> Result<
     let mut props = Vec::new();
     let mut constructor: Option<Method> = None;
     let mut static_span: Option<Span> = None;
-    //let mut consts = Vec::new();
+    let mut other_items = Vec::new();
 
     for item in items {
         match item {
-            syn::ImplItem::Const(_item) => {}
             syn::ImplItem::Fn(item) => {
                 let function = Method::parse_impl_fn(item, &self_ty)?;
                 let span = function.attr_span;
@@ -170,7 +169,8 @@ pub(crate) fn expand(options: OptionList<ImplOption>, item: ItemImpl) -> Result<
                     functions.push(function)
                 }
             }
-            _ => {}
+            // Constants and other items aren't exposed to JavaScript but have to be kept.
+            item => other_items.push(item),
         }
     }
 
@@ -270,6 +270,7 @@ pub(crate) fn expand(options: OptionList<ImplOption>, item: ItemImpl) -> Result<
     let res = quote! {
         #(#attrs)*
         #impl_token #generics #self_ty {
+            #(#other_items)*
             #(#function_impls)*
             #(#accessor_impls)*
             #(#prop_impls)*

@@ -353,14 +353,20 @@ pub(crate) fn expand(item: ItemImpl) -> Result<TokenStream> {
 
     let mut methods = Vec::new();
     let mut user_impls = Vec::new();
+    // Items without an exotic attribute are kept as they are.
+    let mut other_items = Vec::new();
 
-    for item in items {
-        if let syn::ImplItem::Fn(func) = item {
-            if let Some(method) = ExoticMethod::parse(func, &self_ty)? {
+    for mut item in items {
+        if let syn::ImplItem::Fn(func) = &mut item {
+            if let Some(method) = ExoticMethod::parse(func.clone(), &self_ty)? {
                 user_impls.push(method.expand_impl());
                 methods.push(method);
+                continue;
             }
+            // All options were disabled, e.g. `#[qjs(get = false)]`.
+            func.attrs.retain(|attr| !attr.path().is_ident("qjs"));
         }
+        other_items.push(item);
     }
 
     // Generate wrappers for user-provided methods
@@ -477,6 +483,7 @@ pub(crate) fn expand(item: ItemImpl) -> Result<TokenStream> {
     let res = quote! {
         #(#attrs)*
         impl #generics #self_ty {
+            #(#other_items)*
             #(#user_impls)*
         }
 

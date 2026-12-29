@@ -14,6 +14,16 @@ impl TestClass {
 
 #[rquickjs::exotic]
 impl TestClass {
+    const NAME: &'static str = "value";
+
+    #[qjs(has = false)]
+    pub fn unused(&self) {}
+
+    /// Functions without an attribute can be used by the exotic methods.
+    fn is_value(atom: &Atom<'_>) -> bool {
+        atom.to_string().unwrap() == Self::NAME
+    }
+
     #[qjs(get)]
     pub fn value(&self, atom: Atom<'_>) -> Option<i32> {
         if atom.to_string().unwrap() == "value" {
@@ -35,7 +45,7 @@ impl TestClass {
 
     #[qjs(has)]
     pub fn has_value(&self, atom: Atom<'_>) -> bool {
-        atom.to_string().unwrap() == "value"
+        Self::is_value(&atom)
     }
 
     #[qjs(delete)]
