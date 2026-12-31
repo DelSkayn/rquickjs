@@ -355,7 +355,8 @@ pub fn methods(attr: TokenStream1, item: TokenStream1) -> TokenStream1 {
 ///
 /// # Item options
 ///
-/// Each item of the impl block must be tagged with an attribute to specify the exotic method it implements.
+/// A function of the impl block is tagged with an attribute to specify the exotic method it implements.
+/// Items without an attribute are kept but not used by the class.
 /// These attributes are all in the form of `#[qjs(option)]`.
 ///
 /// | **Option** | **Value** | **Description** |

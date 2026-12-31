@@ -12,6 +12,9 @@ pub struct TestClass {
 
 #[rquickjs::methods]
 impl TestClass {
+    /// Constants aren't exposed to JavaScript but can be used from Rust.
+    pub const DEFAULT_VALUE: u32 = 42;
+
     #[qjs(constructor)]
     pub fn new(value: u32) -> Self {
         TestClass {
@@ -52,7 +55,7 @@ impl TestClass {
 
     #[qjs(static, get, rename = "defaultValue")]
     pub fn default_value() -> u32 {
-        42
+        Self::DEFAULT_VALUE
     }
 
     #[qjs(static, get, rename = "staticPair")]
