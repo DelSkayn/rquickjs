@@ -154,10 +154,14 @@ impl<'js> Object<'js> {
     /// Get an object prototype
     ///
     /// Objects can have no prototype, in this case this function will return null.
+    /// It also returns null if the object is a proxy which throws an exception.
     pub fn get_prototype(&self) -> Option<Object<'js>> {
         unsafe {
             let proto = qjs::JS_GetPrototype(self.0.ctx.as_ptr(), self.0.as_js_value());
-            if qjs::JS_IsNull(proto) {
+            if qjs::JS_IsException(proto) {
+                self.discard_exception();
+                None
+            } else if qjs::JS_IsNull(proto) {
                 None
             } else {
                 Some(Object::from_js_value(self.0.ctx.clone(), proto))
@@ -182,15 +186,28 @@ impl<'js> Object<'js> {
     }
 
     /// Check instance of object
+    ///
+    /// Returns false if the check throws an exception, for example because `class` is not callable.
     pub fn is_instance_of(&self, class: impl AsRef<Value<'js>>) -> bool {
         let class = class.as_ref();
-        0 != unsafe {
+        let res = unsafe {
             qjs::JS_IsInstanceOf(
                 self.0.ctx.as_ptr(),
                 self.0.as_js_value(),
                 class.as_js_value(),
             )
+        };
+        if res < 0 {
+            self.discard_exception();
         }
+        res > 0
+    }
+
+    /// Clears the pending exception for functions which can't return an error, so that it isn't
+    /// mistaken for the result of an unrelated call later. Continues a panic if there is one.
+    fn discard_exception(&self) {
+        self.0.ctx.raise_exception();
+        self.0.ctx.catch();
     }
 
     /// Convert into an array
@@ -858,5 +875,35 @@ mod test {
                 "xyz"
             );
         })
+    }
+
+    #[test]
+    fn is_instance_of_exception() {
+        test_with(|ctx| {
+            let object = Object::new(ctx.clone()).unwrap();
+            let not_callable = Object::new(ctx.clone()).unwrap();
+            let throws: Object = ctx
+                .eval("({ [Symbol.hasInstance]() { throw new Error('no') } })")
+                .unwrap();
+
+            assert!(!object.is_instance_of(&not_callable));
+            assert!(!ctx.has_exception());
+            assert!(!object.is_instance_of(&throws));
+            assert!(!ctx.has_exception());
+
+            let object_ctor: Object = ctx.globals().get("Object").unwrap();
+            assert!(object.is_instance_of(&object_ctor));
+        });
+    }
+
+    #[test]
+    fn get_prototype_exception() {
+        test_with(|ctx| {
+            let proxy: Object = ctx
+                .eval("new Proxy({}, { getPrototypeOf() { throw new Error('no') } })")
+                .unwrap();
+            assert!(proxy.get_prototype().is_none());
+            assert!(!ctx.has_exception());
+        });
     }
 }
