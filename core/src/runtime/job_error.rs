@@ -134,7 +134,12 @@ pub(crate) struct Entry {
 /// `rt` must point to a live runtime whose lock is held.
 pub(crate) unsafe fn execute_pending_job(rt: *mut qjs::JSRuntime) -> StdResult<bool, JobError> {
     let mut ctx_ptr = MaybeUninit::<*mut qjs::JSContext>::uninit();
-    match qjs::JS_ExecutePendingJob(rt, ctx_ptr.as_mut_ptr()) {
+    let ret = {
+        #[cfg(feature = "parallel")]
+        let _call = super::opaque::RuntimeOpaque::enter_engine(rt);
+        qjs::JS_ExecutePendingJob(rt, ctx_ptr.as_mut_ptr())
+    };
+    match ret {
         0 => Ok(false),
         1 => Ok(true),
         _ => {

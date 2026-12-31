@@ -655,4 +655,147 @@ mod test {
         fn assert_job_error_is_send<T: Send>() {}
         assert_job_error_is_send::<JobError>();
     }
+
+    // std threads are not available on wasm32-wasip1/wasip2.
+    #[cfg(feature = "parallel")]
+    #[cfg_attr(target_arch = "wasm32", ignore)]
+    #[test]
+    fn async_stack_top_refreshes_across_threads_and_enforces_reentrant_limit() {
+        use std::future::Future;
+        use std::sync::mpsc;
+        use std::task::{Context as TaskContext, Poll, Wake, Waker};
+
+        use crate::{function::Async, CatchResultExt, Function, Promise};
+
+        struct NoopWaker;
+        impl Wake for NoopWaker {
+            fn wake(self: std::sync::Arc<Self>) {}
+        }
+
+        const MAX_DEPTH: i32 = 128;
+
+        fn reenter<'js>(f: Function<'js>, n: i32) -> crate::Result<i32> {
+            // Ensure each reentrant frame consumes >= 4 KiB even in release
+            // builds so the 256 KiB QuickJS limit trips well below MAX_DEPTH,
+            // while MAX_DEPTH bounds recursion safely inside the 16 MiB native
+            // stack if stack-limit enforcement regresses.
+            let _pad = std::hint::black_box([0u8; 4096]);
+            if n >= MAX_DEPTH {
+                return Ok(n);
+            }
+            f.call((f.clone(), n + 1))
+        }
+
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel::<()>();
+        let resume_rx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(resume_rx)));
+        let (suspended_tx, suspended_rx) = mpsc::channel::<()>();
+        let (handoff_tx, handoff_rx) = mpsc::channel();
+        let (release_t1_tx, release_t1_rx) = mpsc::channel::<()>();
+
+        // Keep thread 1 alive while thread 2 executes so the two threads are
+        // guaranteed to have distinct live native stacks.
+        let t1 = std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let tokio_rt = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
+                let suspended_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(suspended_tx)));
+                let mut idle_fut = tokio_rt.block_on(async move {
+                    let rt = AsyncRuntime::new().unwrap();
+                    rt.set_max_stack_size(256 * 1024).await;
+                    let ctx = AsyncContext::full(&rt).await.unwrap();
+
+                    let rx_clone = resume_rx.clone();
+                    let suspended_clone = suspended_tx.clone();
+                    ctx.with(move |ctx| {
+                        let wait = Async(move || {
+                            let rx = rx_clone.clone();
+                            let suspended = suspended_clone.clone();
+                            async move {
+                                let rx = rx.lock().await.take().unwrap();
+                                suspended.lock().unwrap().take().unwrap().send(()).unwrap();
+                                let _ = rx.await;
+                                42_i32
+                            }
+                        });
+                        ctx.globals()
+                            .set("wait", Function::new(ctx.clone(), wait).unwrap())
+                            .unwrap();
+                        ctx.globals()
+                            .set("reenter", Function::new(ctx.clone(), reenter).unwrap())
+                            .unwrap();
+                        let _promise: Promise = ctx
+                            .eval(
+                                r#"globalThis.result = (async () => {
+                                    const v = await wait();
+                                    let depth = 0;
+                                    function g(self, n) {
+                                        depth = n;
+                                        return reenter(self, n);
+                                    }
+                                    let errName = "no error";
+                                    try { reenter(g, 0); } catch (e) { errName = e.name; }
+                                    return v + ":" + depth + ":" + errName;
+                                })();
+                                globalThis.result"#,
+                            )
+                            .catch(&ctx)
+                            .unwrap();
+                    })
+                    .await;
+
+                    Box::pin(async move {
+                        rt.idle().await.unwrap();
+                        ctx.with(|ctx| {
+                            let promise: Promise = ctx.globals().get("result").unwrap();
+                            promise.result::<std::string::String>().unwrap().unwrap()
+                        })
+                        .await
+                    })
+                });
+
+                // Poll `idle_fut` on thread 1 until `wait()` actually executes
+                // up to `rx.await` and returns `Pending`, after `rt.idle()` has
+                // updated QuickJS's stack top to thread 1's stack.
+                let waker = Waker::from(std::sync::Arc::new(NoopWaker));
+                let mut task_cx = TaskContext::from_waker(&waker);
+                assert!(matches!(
+                    idle_fut.as_mut().poll(&mut task_cx),
+                    Poll::Pending
+                ));
+                suspended_rx.try_recv().unwrap();
+
+                // Migrate the suspended future itself to thread 2 while keeping
+                // thread 1's stack live until thread 2 finishes.
+                handoff_tx.send(idle_fut).unwrap();
+                release_t1_rx.recv().unwrap();
+            })
+            .unwrap();
+
+        let idle_fut = handoff_rx.recv().unwrap();
+        resume_tx.send(()).unwrap();
+
+        let result = std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let tokio_rt = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap();
+                tokio_rt.block_on(idle_fut)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+
+        release_t1_tx.send(()).unwrap();
+        t1.join().unwrap();
+
+        let mut parts = result.split(':');
+        assert_eq!(parts.next(), Some("42"));
+        let depth: i32 = parts.next().unwrap().parse().unwrap();
+        assert!(depth > 0 && depth < MAX_DEPTH, "unexpected depth: {depth}");
+        assert_eq!(parts.next(), Some("RangeError"));
+        assert_eq!(parts.next(), None);
+    }
 }

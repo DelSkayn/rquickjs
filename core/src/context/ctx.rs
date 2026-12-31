@@ -148,7 +148,7 @@ impl<'js> Ctx<'js> {
         src.push(0);
 
         #[cfg(feature = "parallel")]
-        qjs::JS_UpdateStackTop(qjs::JS_GetRuntime(self.ctx.as_ptr()));
+        let _call = RuntimeOpaque::enter_engine(qjs::JS_GetRuntime(self.ctx.as_ptr()));
 
         let val = qjs::JS_Eval(
             self.ctx.as_ptr(),
