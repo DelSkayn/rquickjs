@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moved `UserDataError` and `UserDataGuard` from `rquickjs::runtime` to the crate root.
 
 ### Added
+- Work around missing Promise-hook notifications around `.then()` and `await` continuation jobs
 
 - Context-local userdata storage, independent of other contexts and runtime userdata.
 
