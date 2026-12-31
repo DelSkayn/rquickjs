@@ -87,7 +87,7 @@ where
         _attributes: Option<crate::loader::ImportAttributes<'js>>,
     ) -> Result<Module<'js>> {
         if let Some((_, x)) = self.iter().find(|(module_name, _)| *module_name == name) {
-            let module = unsafe { Module::load(ctx.clone(), x.get_bytecode())? };
+            let module = unsafe { Module::load_static(ctx.clone(), x.get_bytecode())? };
             return Ok(module);
         }
         Err(Error::new_loading(name))
@@ -106,7 +106,7 @@ where
         _attributes: Option<crate::loader::ImportAttributes<'js>>,
     ) -> Result<Module<'js>> {
         if let Some(x) = self.get(name) {
-            let module = unsafe { Module::load(ctx.clone(), x.get_bytecode())? };
+            let module = unsafe { Module::load_static(ctx.clone(), x.get_bytecode())? };
             return Ok(module);
         }
         Err(Error::new_loading(name))

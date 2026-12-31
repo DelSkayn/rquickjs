@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `Module::load_static` to load `'static` bytecode without requiring QuickJS to copy it.
+
 ### Changed
 
 - The scheduler polls futures with a borrowed waker, avoiding a reference count update on every poll.
