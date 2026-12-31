@@ -348,7 +348,8 @@ impl<'js> Module<'js, Declared> {
                 ctx.as_ptr(),
                 bytes.as_ptr(),
                 bytes.len() as _,
-                (qjs::JS_READ_OBJ_BYTECODE | qjs::JS_READ_OBJ_ROM_DATA) as i32,
+                // Not `JS_READ_OBJ_ROM_DATA`: with it functions can run from `bytes` after we return.
+                qjs::JS_READ_OBJ_BYTECODE as i32,
             )
         };
         let module = ctx.handle_exception(module)?;
@@ -577,6 +578,26 @@ mod test {
             ctx.eval::<(), _>(r#"throw new Error("kaboom")"#)?;
             Ok(())
         }
+    }
+
+    #[test]
+    fn load_copies_bytecode() {
+        // Only uses names that are predefined atoms, otherwise QuickJS always copies the bytecode.
+        let mut bytecode = test_with(|ctx| {
+            Module::declare(ctx, "default", "export default () => 3;")
+                .unwrap()
+                .write(WriteOptions::default())
+                .unwrap()
+        });
+
+        test_with(|ctx| {
+            let module = unsafe { Module::load(ctx, &bytecode) }.unwrap();
+            bytecode.fill(0);
+            let (module, promise) = module.eval().unwrap();
+            promise.finish::<()>().unwrap();
+            let f: Function = module.get("default").unwrap();
+            assert_eq!(f.call::<_, i32>(()).unwrap(), 3);
+        });
     }
 
     #[test]
