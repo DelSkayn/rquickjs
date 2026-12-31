@@ -5,6 +5,7 @@ use core::{
     ffi::CStr,
     marker::PhantomData,
     mem::MaybeUninit,
+    panic::AssertUnwindSafe,
     ptr::{self, null_mut, NonNull},
     slice,
 };
@@ -226,13 +227,16 @@ impl<'js, T> Module<'js, T> {
         let ptr = NonNull::new(ptr).unwrap();
         let module = unsafe { Module::from_ptr(ctx.clone(), ptr) };
         let exports = Exports(module);
-        match D::evaluate(&ctx, &exports) {
-            Ok(_) => 0,
-            Err(error) => {
-                error.throw(&ctx);
-                -1
-            }
-        }
+        ctx.handle_panic_inner(
+            AssertUnwindSafe(|| match D::evaluate(&ctx, &exports) {
+                Ok(_) => 0,
+                Err(error) => {
+                    error.throw(&ctx);
+                    -1
+                }
+            }),
+            -1,
+        )
     }
 
     /// Returns the name of the module
@@ -380,7 +384,7 @@ impl<'js> Module<'js, Declared> {
     {
         let name = CString::new(name)?;
         let ptr = (load_fn)(ctx.as_ptr(), name.as_ptr().cast());
-        let ptr = NonNull::new(ptr).ok_or(Error::Exception)?;
+        let ptr = NonNull::new(ptr).ok_or_else(|| ctx.raise_exception())?;
         unsafe { Ok(Module::from_ptr(ctx, ptr)) }
     }
 
@@ -424,13 +428,16 @@ impl<'js> Module<'js, Declared> {
     {
         let ctx = Ctx::from_ptr(ctx);
         let name = CStr::from_ptr(name).to_bytes();
-        match Self::declare_def::<D, _>(ctx.clone(), name) {
-            Ok(module) => module.as_ptr(),
-            Err(error) => {
-                error.throw(&ctx);
-                ptr::null_mut()
-            }
-        }
+        ctx.handle_panic_inner(
+            AssertUnwindSafe(|| match Self::declare_def::<D, _>(ctx.clone(), name) {
+                Ok(module) => module.as_ptr(),
+                Err(error) => {
+                    error.throw(&ctx);
+                    ptr::null_mut()
+                }
+            }),
+            ptr::null_mut(),
+        )
     }
 
     /// Import and evaluate a module
@@ -767,6 +774,49 @@ mod test {
             assert!(ns.contains_key("Baz").unwrap());
 
             assert_eq!(ns.get::<_, u32>("a").unwrap(), 2u32);
+        });
+    }
+
+    struct PanickingRustModule;
+
+    impl ModuleDef for PanickingRustModule {
+        fn declare(define: &Declarations) -> Result<()> {
+            define.declare("a")?;
+            Ok(())
+        }
+
+        fn evaluate<'js>(_ctx: &Ctx<'js>, _exports: &Exports<'js>) -> Result<()> {
+            panic!("module panic")
+        }
+    }
+
+    // wasm uses `panic=abort`, so panics can't be caught there.
+    #[cfg_attr(target_arch = "wasm32", ignore)]
+    #[test]
+    #[should_panic(expected = "module panic")]
+    fn panic_in_evaluate() {
+        test_with(|ctx| {
+            let (_, promise) = Module::evaluate_def::<PanickingRustModule, _>(ctx, "m").unwrap();
+            let _ = promise.finish::<()>();
+        });
+    }
+
+    #[cfg_attr(target_arch = "wasm32", ignore)]
+    #[test]
+    #[should_panic(expected = "declare panic")]
+    fn panic_in_load_fn() {
+        struct PanickingDeclare;
+
+        impl ModuleDef for PanickingDeclare {
+            fn declare(_: &Declarations) -> Result<()> {
+                panic!("declare panic")
+            }
+        }
+
+        test_with(|ctx| {
+            let _ = unsafe {
+                Module::from_load_fn(ctx, "m", Module::<Declared>::init_raw::<PanickingDeclare>)
+            };
         });
     }
 }

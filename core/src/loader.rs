@@ -2,7 +2,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
-use core::{ffi::CStr, ptr};
+use core::{ffi::CStr, panic::AssertUnwindSafe, ptr};
 
 use crate::{module::Declared, object::ObjectKeysIter, qjs, Ctx, Module, Object, Result, Value};
 
@@ -182,10 +182,15 @@ impl LoaderHolder {
         let name = CStr::from_ptr(name);
         let loader = &mut *(opaque as *mut LoaderOpaque);
 
-        Self::normalize(loader, &ctx, base, name, attributes).unwrap_or_else(|error| {
-            error.throw(&ctx);
-            ptr::null_mut()
-        })
+        ctx.handle_panic_inner(
+            AssertUnwindSafe(|| {
+                Self::normalize(loader, &ctx, base, name, attributes).unwrap_or_else(|error| {
+                    error.throw(&ctx);
+                    ptr::null_mut()
+                })
+            }),
+            ptr::null_mut(),
+        )
     }
 
     #[inline]
@@ -220,10 +225,15 @@ impl LoaderHolder {
         let name = CStr::from_ptr(name);
         let loader = &mut *(opaque as *mut LoaderOpaque);
 
-        Self::load(loader, &ctx, name, attributes).unwrap_or_else(|error| {
-            error.throw(&ctx);
-            ptr::null_mut()
-        })
+        ctx.handle_panic_inner(
+            AssertUnwindSafe(|| {
+                Self::load(loader, &ctx, name, attributes).unwrap_or_else(|error| {
+                    error.throw(&ctx);
+                    ptr::null_mut()
+                })
+            }),
+            ptr::null_mut(),
+        )
     }
 }
 
@@ -651,5 +661,54 @@ mod test {
         assert_eq!(keys.len(), 2);
         assert!(keys.contains(&"type".to_string()));
         assert!(keys.contains(&"encoding".to_string()));
+    }
+
+    struct Panicking;
+
+    impl Resolver for Panicking {
+        fn resolve<'js>(
+            &mut self,
+            _ctx: &Ctx<'js>,
+            _base: &str,
+            _name: &str,
+            _attributes: Option<ImportAttributes<'js>>,
+        ) -> Result<String> {
+            panic!("resolver panic")
+        }
+    }
+
+    impl Loader for Panicking {
+        fn load<'js>(
+            &mut self,
+            _ctx: &Ctx<'js>,
+            _name: &str,
+            _attributes: Option<ImportAttributes<'js>>,
+        ) -> Result<Module<'js>> {
+            panic!("loader panic")
+        }
+    }
+
+    fn import_with(resolver: impl Resolver + 'static, loader: impl Loader + 'static) {
+        let rt = Runtime::new().unwrap();
+        let ctx = Context::full(&rt).unwrap();
+        rt.set_loader(resolver, loader);
+        ctx.with(|ctx| {
+            let _ = Module::evaluate(ctx, "test", "import 'x'").and_then(|p| p.finish::<()>());
+        });
+    }
+
+    // wasm uses `panic=abort`, so panics can't be caught there.
+    #[cfg_attr(target_arch = "wasm32", ignore)]
+    #[test]
+    #[should_panic(expected = "resolver panic")]
+    fn panic_in_resolver() {
+        import_with(Panicking, Panicking);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", ignore)]
+    #[test]
+    #[should_panic(expected = "loader panic")]
+    fn panic_in_loader() {
+        import_with(IdentityResolver, Panicking);
     }
 }

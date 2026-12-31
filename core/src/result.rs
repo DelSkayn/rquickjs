@@ -630,7 +630,7 @@ impl<'js, T> ThrowResultExt<'js, T> for CaughtResult<'js, T> {
 }
 
 impl<'js> Ctx<'js> {
-    fn handle_panic_inner<R, F>(&self, f: F, err_val: R) -> R
+    pub(crate) fn handle_panic_inner<R, F>(&self, f: F, err_val: R) -> R
     where
         F: FnOnce() -> R + UnwindSafe,
     {
