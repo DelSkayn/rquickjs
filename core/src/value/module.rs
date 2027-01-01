@@ -140,7 +140,12 @@ impl<'js> Declarations<'js> {
     /// This function avoids an extra allocation, having to convert from a rust string into a
     /// null-terminated CStr.
     pub fn declare_c_str(&self, name: &CStr) -> Result<&Self> {
-        unsafe { qjs::JS_AddModuleExport(self.0.ctx.as_ptr(), self.0.as_ptr(), name.as_ptr()) };
+        let res =
+            unsafe { qjs::JS_AddModuleExport(self.0.ctx.as_ptr(), self.0.as_ptr(), name.as_ptr()) };
+        if res < 0 {
+            // A `SyntaxError` if the name was already declared.
+            return Err(self.0.ctx.raise_exception());
+        }
         Ok(self)
     }
 
@@ -340,16 +345,44 @@ impl<'js> Module<'js, Declared> {
 
     /// Load a module from quickjs bytecode.
     ///
+    /// The bytecode is copied, see [`Module::load_static`] to avoid that for `'static` bytecode.
+    ///
     /// # Safety
     /// User must ensure that bytes handed to this function contain valid bytecode.
     pub unsafe fn load(ctx: Ctx<'js>, bytes: &[u8]) -> Result<Module<'js, Declared>> {
-        let module = unsafe {
-            qjs::JS_ReadObject(
-                ctx.as_ptr(),
-                bytes.as_ptr(),
-                bytes.len() as _,
-                (qjs::JS_READ_OBJ_BYTECODE | qjs::JS_READ_OBJ_ROM_DATA) as i32,
+        unsafe { Self::load_with_flags(ctx, bytes, qjs::JS_READ_OBJ_BYTECODE) }
+    }
+
+    /// Load a module from quickjs bytecode which lives for the rest of the program.
+    ///
+    /// Unlike [`Module::load`] this allows QuickJS to run functions directly from `bytes`
+    /// instead of copying them. QuickJS can still decide to copy.
+    ///
+    /// # Safety
+    /// User must ensure that bytes handed to this function contain valid bytecode.
+    pub unsafe fn load_static(
+        ctx: Ctx<'js>,
+        bytes: &'static [u8],
+    ) -> Result<Module<'js, Declared>> {
+        unsafe {
+            Self::load_with_flags(
+                ctx,
+                bytes,
+                qjs::JS_READ_OBJ_BYTECODE | qjs::JS_READ_OBJ_ROM_DATA,
             )
+        }
+    }
+
+    /// # Safety
+    /// `bytes` must contain valid bytecode, and must outlive the runtime if `flags` contains
+    /// `JS_READ_OBJ_ROM_DATA`.
+    unsafe fn load_with_flags(
+        ctx: Ctx<'js>,
+        bytes: &[u8],
+        flags: u32,
+    ) -> Result<Module<'js, Declared>> {
+        let module = unsafe {
+            qjs::JS_ReadObject(ctx.as_ptr(), bytes.as_ptr(), bytes.len() as _, flags as i32)
         };
         let module = ctx.handle_exception(module)?;
         debug_assert_eq!(qjs::JS_TAG_MODULE, unsafe { qjs::JS_VALUE_GET_TAG(module) });
@@ -580,6 +613,49 @@ mod test {
     }
 
     #[test]
+    fn load_copies_bytecode() {
+        // Only uses names that are predefined atoms, otherwise QuickJS always copies the bytecode.
+        let mut bytecode = test_with(|ctx| {
+            Module::declare(ctx, "default", "export default () => 3;")
+                .unwrap()
+                .write(WriteOptions::default())
+                .unwrap()
+        });
+
+        test_with(|ctx| {
+            let module = unsafe { Module::load(ctx, &bytecode) }.unwrap();
+            bytecode.fill(0);
+            let (module, promise) = module.eval().unwrap();
+            promise.finish::<()>().unwrap();
+            let f: Function = module.get("default").unwrap();
+            assert_eq!(f.call::<_, i32>(()).unwrap(), 3);
+        });
+    }
+
+    #[test]
+    fn load_static() {
+        static BYTECODE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+
+        // Only uses names that are predefined atoms, so QuickJS can run it without copying.
+        let bytecode = BYTECODE.get_or_init(|| {
+            test_with(|ctx| {
+                Module::declare(ctx, "default", "export default () => 3;")
+                    .unwrap()
+                    .write(WriteOptions::default())
+                    .unwrap()
+            })
+        });
+
+        test_with(|ctx| {
+            let module = unsafe { Module::load_static(ctx, bytecode) }.unwrap();
+            let (module, promise) = module.eval().unwrap();
+            promise.finish::<()>().unwrap();
+            let f: Function = module.get("default").unwrap();
+            assert_eq!(f.call::<_, i32>(()).unwrap(), 3);
+        });
+    }
+
+    #[test]
     fn from_rust_def() {
         test_with(|ctx| {
             Module::declare_def::<RustModule, _>(ctx, "rust_mod").unwrap();
@@ -767,6 +843,25 @@ mod test {
             assert!(ns.contains_key("Baz").unwrap());
 
             assert_eq!(ns.get::<_, u32>("a").unwrap(), 2u32);
+        });
+    }
+
+    #[test]
+    fn duplicate_export() {
+        struct Duplicate;
+
+        impl ModuleDef for Duplicate {
+            fn declare(declare: &Declarations) -> Result<()> {
+                declare.declare("a")?.declare("a")?;
+                Ok(())
+            }
+        }
+
+        test_with(|ctx| {
+            let res = Module::declare_def::<Duplicate, _>(ctx.clone(), "duplicate");
+            assert!(matches!(res, Err(Error::Exception)));
+            let error = Exception::from_value(ctx.catch()).unwrap();
+            assert_eq!(error.message().unwrap(), "duplicate exported name 'a'");
         });
     }
 }

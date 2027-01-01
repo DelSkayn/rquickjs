@@ -14,6 +14,9 @@ use std::collections::HashMap;
 
 use crate::JsLifetime;
 
+#[cfg(test)]
+mod tests;
+
 unsafe fn to_static<'js, T>(this: T) -> T::Changed<'static>
 where
     T: JsLifetime<'js> + Sized,
@@ -75,7 +78,7 @@ impl<T> fmt::Display for UserDataError<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "tried to mutate the user data store while it was being referenced"
+            "tried to mutate the user data store while it was being referenced or shutting down"
         )
     }
 }
@@ -108,6 +111,7 @@ impl Hasher for IdHasher {
 pub(crate) struct UserDataMap {
     map: UnsafeCell<HashMap<TypeId, Box<dyn Any>, BuildHasherDefault<IdHasher>>>,
     count: Cell<usize>,
+    closed: Cell<bool>,
 }
 
 impl UserDataMap {
@@ -116,7 +120,7 @@ impl UserDataMap {
         U: JsLifetime<'js>,
         U::Changed<'static>: Any,
     {
-        if self.count.get() > 0 {
+        if self.closed.get() || self.count.get() > 0 {
             return Err(UserDataError(data));
         }
         let user_static = unsafe { to_static(data) };
@@ -135,7 +139,7 @@ impl UserDataMap {
         U: JsLifetime<'js>,
         U::Changed<'static>: Any,
     {
-        if self.count.get() > 0 {
+        if self.closed.get() || self.count.get() > 0 {
             return Err(UserDataError(()));
         }
         let id = TypeId::of::<U::Changed<'static>>();
@@ -153,6 +157,9 @@ impl UserDataMap {
         U: JsLifetime<'js>,
         U::Changed<'static>: Any,
     {
+        if self.closed.get() {
+            return None;
+        }
         let id = TypeId::of::<U::Changed<'static>>();
         unsafe { (*self.map.get()).get(&id) }.map(|x| {
             self.count.set(self.count.get() + 1);
@@ -165,12 +172,21 @@ impl UserDataMap {
         })
     }
 
-    pub fn clear(&mut self) {
-        self.map.get_mut().clear()
+    pub fn clear(&self) {
+        assert_eq!(
+            self.count.get(),
+            0,
+            "cannot clear the user data store while it is being referenced"
+        );
+        // Destructors may reenter the store through retained JS values. Close it
+        // and detach its entries before running any of those destructors.
+        self.closed.set(true);
+        let entries = unsafe { core::mem::take(&mut *self.map.get()) };
+        drop(entries);
     }
 }
 
-/// Guard for user data to avoid inserting new userdata while exisiting userdata is being
+/// Guard for user data to avoid inserting new userdata while existing userdata is being
 /// referenced.
 pub struct UserDataGuard<'a, U> {
     map: &'a UserDataMap,
