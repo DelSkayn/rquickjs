@@ -118,6 +118,10 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=CARGO_CFG_SANITIZE");
 
+    // The sources are copied to `OUT_DIR` and compiled from there, so watch the originals.
+    println!("cargo:rerun-if-changed=quickjs");
+    println!("cargo:rerun-if-changed=quickjs.bind.h");
+
     let src_dir = Path::new("quickjs");
 
     let out_dir = env::var("OUT_DIR").expect("No OUT_DIR env var is set by cargo");
@@ -375,6 +379,7 @@ where
                 "cargo:warning=using bundled bindings for host target `{}` instead of running bindgen (enable the `update-bindings` feature to regenerate)",
                 target
             );
+            println!("cargo:rerun-if-changed={}", bundled.display());
             fs::copy(&bundled, out_dir.join("bindings.rs"))
                 .expect("Unable to copy bundled bindings");
             return;
