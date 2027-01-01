@@ -80,9 +80,7 @@ impl<'js> CString<'js> {
             qjs::JS_ToCStringLen(string.0.ctx.as_ptr(), len.as_mut_ptr(), string.as_raw())
         };
         if ptr.is_null() {
-            // Might not ever happen but I am not 100% sure
-            // so just incase check it.
-            return Err(Error::Unknown);
+            return Err(Error::Exception);
         }
         let len = unsafe { len.assume_init() };
         Ok(Self {
@@ -377,6 +375,28 @@ mod test {
             assert!(s.starts_with("Line 0\n"));
             assert!(s.contains("Line 999\n"));
             assert!(s.len() > 8000);
+        });
+    }
+
+    #[test]
+    fn to_string_oom_is_reported() {
+        let rt = Runtime::new().unwrap();
+        let ctx = Context::full(&rt).unwrap();
+        let s = ctx.with(|ctx| {
+            let s: String = ctx.eval(r#""a".repeat(4096) + "\u{2019}""#).unwrap();
+            Persistent::save(&ctx, s)
+        });
+        // Shrink the memory limit after creating the string so that
+        // `JS_ToCStringLen` fails when allocating the UTF-8 buffer.
+        rt.set_memory_limit(0x1000);
+        ctx.with(|ctx| {
+            let s = s.restore(&ctx).unwrap();
+            let err = s
+                .to_string()
+                .expect_err("expected allocation failure to be reported");
+            assert!(matches!(err, Error::Exception));
+            assert!(ctx.has_exception());
+            let _ = ctx.catch();
         });
     }
 }

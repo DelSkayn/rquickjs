@@ -211,7 +211,8 @@ impl AsyncRuntime {
 
     /// Set a limit on the max size of stack the runtime will use.
     ///
-    /// The default values is 256x1024 bytes. Limits above 16 MiB are clamped to 16 MiB.
+    /// The default is QuickJS's `JS_DEFAULT_STACK_SIZE`, 1 MiB. On `wasm32-unknown-unknown`,
+    /// set a limit explicitly (see the README). Limits above 16 MiB are clamped to 16 MiB.
     pub async fn set_max_stack_size(&self, limit: usize) {
         unsafe {
             self.inner.lock().await.runtime.set_max_stack_size(limit);

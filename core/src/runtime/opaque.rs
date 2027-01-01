@@ -1,13 +1,14 @@
 use crate::{
     class::{self},
-    qjs, Ctx, Error, JsLifetime, Persistent, Value,
+    qjs,
+    userdata::{UserDataGuard, UserDataMap},
+    Ctx, Error, JsLifetime, Persistent, UserDataError, Value,
 };
 
 use super::{
     exotic::ExoticMethodsHolder,
     job_error::{Entry as JobErrorEntry, JobError, JobErrors},
-    userdata::{UserDataGuard, UserDataMap},
-    InterruptHandler, PromiseHook, PromiseHookType, RejectionTracker, UserDataError,
+    InterruptHandler, PromiseHook, PromiseHookType, RejectionTracker,
 };
 use alloc::boxed::Box;
 use core::{
