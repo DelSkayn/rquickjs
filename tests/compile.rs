@@ -19,6 +19,10 @@ pub mod pass_module;
 pub mod pass_nested_class;
 
 #[cfg(target_arch = "wasm32")]
+#[path = "macros/pass_raw_ident.rs"]
+pub mod pass_raw_ident;
+
+#[cfg(target_arch = "wasm32")]
 #[path = "macros/pass_trace.rs"]
 pub mod pass_trace;
 
@@ -26,7 +30,8 @@ pub mod pass_trace;
 mod macro_tests {
     #[cfg(target_arch = "wasm32")]
     use crate::{
-        pass_class, pass_convert, pass_method, pass_module, pass_nested_class, pass_trace,
+        pass_class, pass_convert, pass_method, pass_module, pass_nested_class, pass_raw_ident,
+        pass_trace,
     };
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -70,6 +75,12 @@ mod macro_tests {
     #[test]
     fn macros_pass_nested_class() {
         pass_nested_class::main();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn macros_pass_raw_ident() {
+        pass_raw_ident::main();
     }
 
     #[cfg(target_arch = "wasm32")]
