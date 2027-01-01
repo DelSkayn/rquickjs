@@ -1,9 +1,9 @@
 use convert_case::Casing;
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{
     parse::{Parse, ParseStream},
-    parse_quote, Attribute, Error, Ident, LitStr, Path, Result, Token,
+    parse_quote, Attribute, Error, Ident, LitStr, Result, Token,
 };
 
 use crate::{
@@ -166,7 +166,6 @@ impl Parse for ModuleFunctionOption {
 pub(crate) struct ModuleTypeConfig {
     pub skip: bool,
     pub class: ClassConfig,
-    pub class_macro_name: Option<Path>,
 }
 
 impl ModuleTypeConfig {
@@ -179,28 +178,26 @@ impl ModuleTypeConfig {
         }
     }
 
-    pub fn reexpand(&self) -> Option<Attribute> {
-        let mut attrs = Vec::new();
+    /// Creates the arguments for the `class` attribute, including the options which were given in
+    /// a separate `qjs` attribute.
+    pub fn expand_class_args(&self) -> TokenStream {
+        let mut args = Vec::new();
         if self.class.frozen {
-            attrs.push(quote!(frozen));
+            args.push(quote!(frozen));
+        }
+        if self.class.exotic {
+            args.push(quote!(exotic));
         }
         if let Some(x) = self.class.crate_.as_ref() {
-            attrs.push(quote!(crate = #x));
+            args.push(quote!(crate = #x));
         }
         if let Some(x) = self.class.rename.as_ref() {
-            attrs.push(quote!(rename = #x));
+            args.push(quote!(rename = #x));
         }
         if let Some(x) = self.class.rename_all {
-            attrs.push(quote!(rename = #x));
+            args.push(quote!(rename_all = #x));
         }
-
-        if attrs.is_empty() {
-            None
-        } else if let Some(x) = self.class_macro_name.as_ref() {
-            Some(parse_quote!(#![#x( #(#attrs,)* )]))
-        } else {
-            Some(parse_quote!(#![qjs( #(#attrs,)* )]))
-        }
+        quote!(#(#args),*)
     }
 }
 

@@ -19,9 +19,9 @@ use crate::{
     context::opaque::ContextOpaque,
     markers::Invariant,
     qjs,
-    runtime::{job_error, opaque::RuntimeOpaque, UserDataError, UserDataGuard},
+    runtime::{job_error, opaque::RuntimeOpaque},
     Atom, Error, FromJs, Function, IntoJs, JobError, JsLifetime, Object, Promise, Result, String,
-    Value,
+    UserDataError, UserDataGuard, Value,
 };
 
 use super::Context;
@@ -488,12 +488,12 @@ impl<'js> Ctx<'js> {
         unsafe { qjs::JS_RunGC(qjs::JS_GetRuntime(self.ctx.as_ptr())) }
     }
 
-    /// Store a type in the runtime which can be retrieved later with `Ctx::userdata`.
+    /// Store a type in the runtime, shared by all its contexts.
     ///
-    /// Returns the value from the argument if the userdata is currently being accessed and
-    /// insertion is not possible.
-    /// Otherwise returns the exising value for this type if it existed.
-    pub fn store_userdata<U>(&self, data: U) -> StdResult<Option<Box<U>>, UserDataError<U>>
+    /// The value can be retrieved later with [`Ctx::runtime_userdata`].
+    /// Returns the input in [`UserDataError`] if any runtime userdata is currently borrowed.
+    /// Otherwise returns the previous value for this type, if any.
+    pub fn store_runtime_userdata<U>(&self, data: U) -> StdResult<Option<Box<U>>, UserDataError<U>>
     where
         U: JsLifetime<'js>,
         U::Changed<'static>: Any,
@@ -501,11 +501,11 @@ impl<'js> Ctx<'js> {
         unsafe { self.get_runtime_opaque().insert_userdata(data) }
     }
 
-    /// Remove the userdata of the given type from the userdata storage.
+    /// Remove the userdata of the given type from the runtime.
     ///
-    /// Returns Err(()) if the userdata is currently being accessed and removing isn't possible.
-    /// Returns Ok(None) if userdata of the given type wasn't inserted.
-    pub fn remove_userdata<U>(&self) -> StdResult<Option<Box<U>>, UserDataError<()>>
+    /// Returns [`UserDataError`] if any runtime userdata is currently borrowed.
+    /// Returns `Ok(None)` if this type was not stored.
+    pub fn remove_runtime_userdata<U>(&self) -> StdResult<Option<Box<U>>, UserDataError<()>>
     where
         U: JsLifetime<'js>,
         U::Changed<'static>: Any,
@@ -513,15 +513,54 @@ impl<'js> Ctx<'js> {
         unsafe { self.get_runtime_opaque().remove_userdata() }
     }
 
-    /// Retrieves a borrow to the userdata of the given type from the userdata storage.
+    /// Borrow the userdata of the given type from the runtime.
     ///
-    /// Returns None if userdata of the given type wasn't inserted.
-    pub fn userdata<U>(&self) -> Option<UserDataGuard<U>>
+    /// Returns `None` if this type was not stored. While a guard is held, runtime
+    /// userdata cannot be inserted or removed, but context userdata is unaffected.
+    pub fn runtime_userdata<U>(&self) -> Option<UserDataGuard<U>>
     where
         U: JsLifetime<'js>,
         U::Changed<'static>: Any,
     {
         unsafe { self.get_runtime_opaque().get_userdata() }
+    }
+
+    /// Store a type in this context, independently of other contexts and runtime userdata.
+    ///
+    /// The value can be retrieved later with [`Ctx::userdata`] and is dropped when
+    /// its owning context is dropped, unless it is removed or replaced first.
+    /// Returns the input in [`UserDataError`] if any userdata in this context is borrowed.
+    /// Otherwise returns the previous value for this type, if any.
+    pub fn store_userdata<U>(&self, data: U) -> StdResult<Option<Box<U>>, UserDataError<U>>
+    where
+        U: JsLifetime<'js>,
+        U::Changed<'static>: Any,
+    {
+        unsafe { self.get_context_opaque().insert_userdata(data) }
+    }
+
+    /// Remove the userdata of the given type from this context.
+    ///
+    /// Returns [`UserDataError`] if any userdata in this context is currently borrowed.
+    /// Returns `Ok(None)` if this type was not stored.
+    pub fn remove_userdata<U>(&self) -> StdResult<Option<Box<U>>, UserDataError<()>>
+    where
+        U: JsLifetime<'js>,
+        U::Changed<'static>: Any,
+    {
+        unsafe { self.get_context_opaque().remove_userdata() }
+    }
+
+    /// Borrow the userdata of the given type from this context.
+    ///
+    /// Returns `None` if this type was not stored. While a guard is held, userdata
+    /// in this context cannot be inserted or removed, but runtime userdata is unaffected.
+    pub fn userdata<U>(&self) -> Option<UserDataGuard<U>>
+    where
+        U: JsLifetime<'js>,
+        U::Changed<'static>: Any,
+    {
+        unsafe { self.get_context_opaque().get_userdata() }
     }
 
     /// Returns the pointer to the C library context.
