@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `set_max_stack_size` documentation gives QuickJS's 1 MiB default stack size instead of 256 KiB.
 - Fixed `CString::from_string` returning `Error::Unknown` instead of `Error::Exception` when `JS_ToCStringLen` fails, such as on out-of-memory.
 - Scheduler wakeups are no longer lost when several futures drive the same `AsyncRuntime` (`drive()`, `idle()` and `async_with()`).
 - `set_max_stack_size` now clamps limits above 16 MiB to 16 MiB instead of disabling the stack check, so runaway recursion throws a `RangeError` rather than overflowing the native stack.
