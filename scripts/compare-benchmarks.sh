@@ -4,7 +4,7 @@ set -euo pipefail
 # Usage: bash scripts/compare-benchmarks.sh BASELINE_CHECKOUT CANDIDATE_CHECKOUT OUTPUT_DIR FEATURES
 # BASELINE_CHECKOUT must be disposable: its benches/ directory is replaced by
 # the candidate's entire standalone suite. Use a fresh OUTPUT_DIR for each run.
-# Requires cargo, rustc, jq, realpath, and critcmp. No timing output is parsed.
+# Requires cargo, rustc, jq, and realpath. Timings come from Criterion's estimates.json.
 baseline=$(realpath "$1")
 candidate=$(realpath "$2")
 features=$4
@@ -50,15 +50,39 @@ measure_benchmarks() {
             --sample-size 20 --warm-up-time 1 --measurement-time 3 --color never) \
             2>&1 | tee "$output/$revision-$target.log"
     done < "$output/$revision-benchmarks.tsv"
-    critcmp --target-dir "$output" --export "$revision" > "$output/$revision.json"
+}
+
+# Prints one markdown row per benchmark with both median times and the PR's speedup.
+compare_benchmarks() {
+    local benchmark directory
+    printf '| benchmark | master | PR | PR vs master |\n|---|--:|--:|--:|\n'
+    find "$CRITERION_HOME" -path '*/master/benchmark.json' | sort | while read -r benchmark; do
+        directory=$(dirname "$(dirname "$benchmark")")
+        jq -r --slurpfile master "$directory/master/estimates.json" \
+            --slurpfile pr "$directory/pr/estimates.json" \
+            '[.full_id, $master[0].median.point_estimate, $pr[0].median.point_estimate] | @tsv' \
+            "$benchmark"
+    done | sort -V | awk -F'\t' '
+        function duration(ns) {
+            if (ns >= 1e9) return sprintf("%.2f s", ns / 1e9)
+            if (ns >= 1e6) return sprintf("%.2f ms", ns / 1e6)
+            if (ns >= 1e3) return sprintf("%.2f µs", ns / 1e3)
+            return sprintf("%.1f ns", ns)
+        }
+        {
+            ratio = $2 / $3
+            if (ratio >= 1.02) change = sprintf("**%.2fx faster**", ratio)
+            else if (ratio <= 1 / 1.02) change = sprintf("**%.2fx slower**", 1 / ratio)
+            else change = "same"
+            printf "| %s | %s | %s | %s |\n", $1, duration($2), duration($3), change
+        }'
 }
 
 build_benchmarks "$baseline" master
 build_benchmarks "$candidate" pr
 measure_benchmarks "$baseline" master
 measure_benchmarks "$candidate" pr
-critcmp --target-dir "$output" --color never "$output/master.json" "$output/pr.json" \
-    | tee "$output/comparison.txt"
+compare_benchmarks | tee "$output/comparison.md"
 
 {
     printf '## Benchmark comparison\n\n'
@@ -68,10 +92,8 @@ critcmp --target-dir "$output" --color never "$output/master.json" "$output/pr.j
     printf -- '- Toolchain: `%s`\n' "$(rustc --version)"
     printf -- '- Criterion: 20 samples, 1 s warm-up, 3 s measurement per benchmark.\n'
     printf -- '- All benchmark binaries built first, then master and PR measured sequentially on the same runner.\n\n'
-    printf 'critcmp ratios are relative to the fastest baseline in each row (1.00 is fastest); lower time is better.\n'
+    printf 'Times are Criterion medians. Changes under 2%% are shown as "same".\n'
     printf 'Hosted-runner noise and run order can affect results. This report is advisory, not a regression gate.\n\n'
-    printf '```text\n'
-    cat "$output/comparison.txt"
-    printf '```\n'
+    cat "$output/comparison.md"
 } > "$output/summary.md"
 cat "$output/summary.md"

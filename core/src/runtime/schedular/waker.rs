@@ -28,7 +28,8 @@ unsafe fn claim(task: ErasedTaskPtr) -> Option<Arc<Queue>> {
         .queued
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .ok()?;
-    task.body().queue.upgrade()
+    // Owned, as the task may be freed as soon as it is pushed.
+    Some(task.body().queue.clone())
 }
 
 unsafe fn schedular_wake(ptr: *const ()) {
