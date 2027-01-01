@@ -16,8 +16,8 @@ use std::io::Error as IoError;
 
 use crate::value::array_buffer::AsSliceError;
 use crate::{
-    atom::PredefinedAtom, qjs, runtime::UserDataError, Ctx, Exception, Object, StdResult,
-    StdString, Type, Value,
+    atom::PredefinedAtom, qjs, Ctx, Exception, Object, StdResult, StdString, Type, UserDataError,
+    Value,
 };
 
 /// Result type used throughout the library.
