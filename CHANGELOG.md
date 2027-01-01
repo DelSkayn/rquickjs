@@ -9,8 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- Renamed runtime-scoped `Ctx::store_userdata`, `Ctx::userdata`, and `Ctx::remove_userdata` to `store_runtime_userdata`, `runtime_userdata`, and `remove_runtime_userdata`. The original method names now access context-local userdata.
+- Moved `UserDataError` and `UserDataGuard` from `rquickjs::runtime` to the crate root.
+
 ### Added
 
+- Context-local userdata storage, independent of other contexts and runtime userdata.
 - Added `PredefinedAtom::SymbolDispose`, `PredefinedAtom::SymbolAsyncDispose`, `Symbol::dispose` and `Symbol::async_dispose` for the `Symbol.dispose` and `Symbol.asyncDispose` well-known symbols.
 
 ### Changed
