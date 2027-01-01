@@ -9,7 +9,7 @@ use syn::{
 
 use crate::{
     attrs::{take_attributes, OptionList, ValueOption},
-    common::{add_js_lifetime, crate_ident, kw, Case},
+    common::{add_js_lifetime, crate_ident, ident_name, kw, Case},
     fields::{Field, Fields},
 };
 
@@ -261,8 +261,8 @@ fn convert_field_name(field: &Field, rename_all: Option<Case>) -> String {
         .rename
         .clone()
         .unwrap_or_else(|| match rename_all {
-            Some(case) => field_ident.to_string().to_case(case.to_convert_case()),
-            None => field_ident.to_string(),
+            Some(case) => ident_name(field_ident).to_case(case.to_convert_case()),
+            None => ident_name(field_ident),
         })
 }
 

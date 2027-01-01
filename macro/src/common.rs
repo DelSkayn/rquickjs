@@ -3,9 +3,10 @@ use proc_macro2::Span;
 use proc_macro_crate::FoundCrate;
 use quote::{ToTokens, TokenStreamExt};
 use syn::{
+    ext::IdentExt,
     fold::Fold,
     parse::{Parse, ParseStream},
-    Error, Generics, Lifetime, LifetimeParam, LitStr, Result, Type,
+    Error, Generics, Ident, Lifetime, LifetimeParam, LitStr, Result, Type,
 };
 
 /// prefix for getter implementations
@@ -70,6 +71,11 @@ impl Case {
             Case::ScreamingSnake => ConvertCase::Constant,
         }
     }
+}
+
+/// The name of an identifier on the JavaScript side, i.e. without the `r#` of a raw identifier.
+pub(crate) fn ident_name(ident: &Ident) -> String {
+    ident.unraw().to_string()
 }
 
 pub(crate) fn crate_ident() -> Result<String> {

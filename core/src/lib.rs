@@ -25,6 +25,7 @@ pub mod markers;
 mod persistent;
 mod result;
 mod safe_ref;
+mod userdata;
 mod util;
 mod value;
 pub(crate) use safe_ref::*;
@@ -37,6 +38,7 @@ pub use class::Class;
 pub use js_lifetime::JsLifetime;
 pub use persistent::Persistent;
 pub use result::{CatchResultExt, CaughtError, CaughtResult, Error, Result, ThrowResultExt};
+pub use userdata::{UserDataError, UserDataGuard};
 pub use value::{
     array, atom, convert, function, module, object, promise, proxy, Array, Atom, BigInt, CString,
     CStringEncoding, Coerced, Constructor, Exception, Filter, FromAtom, FromIteratorJs, FromJs,
