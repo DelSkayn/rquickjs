@@ -8,6 +8,7 @@ use crate::object::Property;
 use crate::safe_ref::Mut;
 use crate::{
     atom::PredefinedAtom,
+    convert::Coerced,
     function::{MutFn, This},
     Ctx, Error, FromJs, Function, IntoJs, Object, Result, Value,
 };
@@ -207,6 +208,20 @@ impl<'js, T> JsIterator<'js, T> {
     }
 }
 
+impl<'js, T> JsIterator<'js, T> {
+    /// Advances the JavaScript iterator, returning `None` once it is done.
+    fn step(&self) -> Result<Option<Value<'js>>> {
+        let next_fn: Function<'js> = self.iterator.get(PredefinedAtom::Next)?;
+        let result: Object<'js> = next_fn.call((This(self.iterator.clone()),))?;
+        // `done` is converted to a boolean and may be missing, which means `false`.
+        let done: Coerced<bool> = result.get(PredefinedAtom::Done)?;
+        if done.0 {
+            return Ok(None);
+        }
+        result.get(PredefinedAtom::Value).map(Some)
+    }
+}
+
 impl<'js, T: FromJs<'js>> Iterator for JsIterator<'js, T> {
     type Item = Result<T>;
 
@@ -215,32 +230,18 @@ impl<'js, T: FromJs<'js>> Iterator for JsIterator<'js, T> {
             return None;
         }
 
-        let next_fn: Function<'js> = match self.iterator.get(PredefinedAtom::Next) {
-            Ok(f) => f,
-            Err(e) => return Some(Err(e)),
-        };
-
-        let result: Object<'js> = match next_fn.call((This(self.iterator.clone()),)) {
-            Ok(r) => r,
-            Err(e) => return Some(Err(e)),
-        };
-
-        let done: bool = match result.get(PredefinedAtom::Done) {
-            Ok(d) => d,
-            Err(e) => return Some(Err(e)),
-        };
-
-        if done {
-            self.done = true;
-            return None;
+        match self.step() {
+            Ok(Some(value)) => Some(T::from_js(self.iterator.ctx(), value)),
+            Ok(None) => {
+                self.done = true;
+                None
+            }
+            Err(e) => {
+                // Like in JavaScript, an iterator which failed to advance is finished.
+                self.done = true;
+                Some(Err(e))
+            }
         }
-
-        let value: Value<'js> = match result.get(PredefinedAtom::Value) {
-            Ok(v) => v,
-            Err(e) => return Some(Err(e)),
-        };
-
-        Some(T::from_js(self.iterator.ctx(), value))
     }
 }
 
@@ -494,6 +495,38 @@ mod test {
             ctx.globals().set("myIter", iter).unwrap();
             let result: Vec<i32> = ctx.eval("[...myIter]").unwrap();
             assert_eq!(result, vec![2, 4, 6]);
+        });
+    }
+
+    #[test]
+    fn js_iterator_coerces_done() {
+        test_with(|ctx| {
+            // `done` can be left out while there are still values.
+            let iter: JsIterator<i32> = ctx
+                .eval("let i = 0; ({ next() { return i < 3 ? { value: i++ } : { done: 1 } } })")
+                .unwrap();
+            let values: Result<Vec<i32>> = iter.collect();
+            assert_eq!(values.unwrap(), vec![0, 1, 2]);
+        });
+    }
+
+    #[test]
+    fn js_iterator_stops_after_exception() {
+        test_with(|ctx| {
+            let mut iter: JsIterator = ctx
+                .eval("({ next() { throw new Error('next') } })")
+                .unwrap();
+            assert!(matches!(iter.next(), Some(Err(Error::Exception))));
+            assert!(iter.next().is_none());
+        });
+    }
+
+    #[test]
+    fn js_iterator_continues_after_conversion_error() {
+        test_with(|ctx| {
+            let iter: JsIterator<i32> = ctx.eval("[1, 'a', 3]").unwrap();
+            let values: Vec<i32> = iter.filter_map(|r| r.ok()).collect();
+            assert_eq!(values, vec![1, 3]);
         });
     }
 }
