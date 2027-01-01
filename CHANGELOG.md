@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- Renamed runtime-scoped `Ctx::store_userdata`, `Ctx::userdata`, and `Ctx::remove_userdata` to `store_runtime_userdata`, `runtime_userdata`, and `remove_runtime_userdata`. The original method names now access context-local userdata.
+- Moved `UserDataError` and `UserDataGuard` from `rquickjs::runtime` to the crate root.
+
 ### Added
+
+- Context-local userdata storage, independent of other contexts and runtime userdata.
 
 ### Changed
 
@@ -21,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed `CString::from_string` returning `Error::Unknown` instead of `Error::Exception` when `JS_ToCStringLen` fails, such as on out-of-memory.
 - Scheduler wakeups are no longer lost when several futures drive the same `AsyncRuntime` (`drive()`, `idle()` and `async_with()`).
 - `set_max_stack_size` now clamps limits above 16 MiB to 16 MiB instead of disabling the stack check, so runaway recursion throws a `RangeError` rather than overflowing the native stack.
 - Fixed `IntoJs` converting some large `u32`, `u64`, and `usize` values to negative JavaScript numbers.
