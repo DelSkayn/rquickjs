@@ -141,6 +141,13 @@ const bomb = evalJs(
 );
 check("memory-limit", bomb.startsWith("ERR:Error: out of memory"), bomb.split("\n")[0]);
 
+// 96 MiB of retained buffers fits in wasm memory but not in the 64 MiB limit.
+const buffers = evalJs(
+  "globalThis.chunks = []; for (let i = 0; i < 96; i++) chunks.push(new Uint8Array(1024 * 1024)); chunks.length",
+);
+check("memory-limit-large", buffers.startsWith("ERR:Error: out of memory"), buffers.split("\n")[0]);
+evalJs("delete globalThis.chunks");
+
 // the engine is still usable after every limit fired.
 check("still-alive", evalJs("1 + 1") === "OK:2", evalJs("1 + 1"));
 

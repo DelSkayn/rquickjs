@@ -12,7 +12,7 @@ use syn::{
 
 use crate::{
     attrs::{take_attributes, OptionList, ValueOption},
-    common::{crate_ident, kw, Case, SelfReplacer, BASE_PREFIX},
+    common::{crate_ident, ident_name, kw, Case, SelfReplacer, BASE_PREFIX},
 };
 
 #[derive(Debug, Default)]
@@ -67,10 +67,7 @@ impl FunctionConfig {
 
     /// Returns the name of the carry type for which JsFunction will be implemented
     pub fn carry_name(&self, name: &Ident) -> Ident {
-        Ident::new(
-            &format!("{}{}", self.prefix.as_deref().unwrap_or("js_"), name),
-            name.span(),
-        )
+        format_ident!("{}{}", self.prefix.as_deref().unwrap_or("js_"), name)
     }
 
     /// The name for the JavaScript side
@@ -78,7 +75,7 @@ impl FunctionConfig {
         if let Some(x) = self.rename.as_ref() {
             return x.clone();
         }
-        let name = rust_name.to_string();
+        let name = ident_name(rust_name);
         if let Some(case) = case {
             return name.to_case(case.to_convert_case());
         }

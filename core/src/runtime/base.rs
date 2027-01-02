@@ -40,6 +40,14 @@ pub struct Runtime {
     pub(crate) pending_free: Sender<crate::context::owner::OwnedContext>,
 }
 
+impl PartialEq for Runtime {
+    fn eq(&self, other: &Self) -> bool {
+        Ref::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for Runtime {}
+
 impl Runtime {
     /// Create a new runtime.
     ///
@@ -163,7 +171,8 @@ impl Runtime {
 
     /// Set a limit on the max size of stack the runtime will use.
     ///
-    /// The default values is 256x1024 bytes. Limits above 16 MiB are clamped to 16 MiB.
+    /// The default is QuickJS's `JS_DEFAULT_STACK_SIZE`, 1 MiB. On `wasm32-unknown-unknown`,
+    /// set a limit explicitly (see the README). Limits above 16 MiB are clamped to 16 MiB.
     pub fn set_max_stack_size(&self, limit: usize) {
         unsafe {
             self.inner.lock().set_max_stack_size(limit);
@@ -228,6 +237,19 @@ unsafe impl Sync for WeakRuntime {}
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn runtime_equality_compares_identity() {
+        let runtime = Runtime::new().unwrap();
+        let cloned = runtime.clone();
+        let other = Runtime::new().unwrap();
+
+        assert!(runtime == cloned);
+        assert!(cloned == runtime);
+        assert!(runtime != other);
+        assert!(runtime == runtime.weak().try_ref().unwrap());
+    }
+
     #[test]
     fn base_runtime() {
         let rt = Runtime::new().unwrap();

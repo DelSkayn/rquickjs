@@ -9,7 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
+- Renamed runtime-scoped `Ctx::store_userdata`, `Ctx::userdata`, and `Ctx::remove_userdata` to `store_runtime_userdata`, `runtime_userdata`, and `remove_runtime_userdata`. The original method names now access context-local userdata.
+- Moved `UserDataError` and `UserDataGuard` from `rquickjs::runtime` to the crate root.
+
 ### Added
+
+- Context-local userdata storage, independent of other contexts and runtime userdata.
+- `PartialEq` and `Eq` for `Runtime` and `AsyncRuntime`
+- `PartialEq` and `Eq` for `Context` and `AsyncContext`
+- Added `Module::load_static` to load `'static` bytecode without requiring QuickJS to copy it.
+- Added `PredefinedAtom::SymbolDispose`, `PredefinedAtom::SymbolAsyncDispose`, `Symbol::dispose` and `Symbol::async_dispose` for the `Symbol.dispose` and `Symbol.asyncDispose` well-known symbols.
 
 ### Changed
 
@@ -21,10 +30,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `set_max_stack_size` documentation gives QuickJS's 1 MiB default stack size instead of 256 KiB.
+- Fixed `CString::from_string` returning `Error::Unknown` instead of `Error::Exception` when `JS_ToCStringLen` fails, such as on out-of-memory.
 - Scheduler wakeups are no longer lost when several futures drive the same `AsyncRuntime` (`drive()`, `idle()` and `async_with()`).
 - `set_max_stack_size` now clamps limits above 16 MiB to 16 MiB instead of disabling the stack check, so runaway recursion throws a `RangeError` rather than overflowing the native stack.
 - Fixed `IntoJs` converting some large `u32`, `u64`, and `usize` values to negative JavaScript numbers.
 - `FromJs` for `i32` now returns an `Overflow`/`Underflow` error for numbers outside the `i32` range, like the other integer types, instead of clamping them.
+- `set_memory_limit` now accounts for large allocations on `wasm32-unknown-unknown` with the default allocator.
+- `Declarations::declare` now returns an error when an export is declared twice, instead of returning `Ok` with an exception left pending.
+- The macros now strip the `r#` of raw identifiers from JavaScript names, so a field `r#type` is the property `type`. The macros also no longer panic on module functions and classes with a raw identifier.
+- `#[module]` now accepts types with a `#[class]` attribute without arguments, and no longer ignores the options of a separate `#[qjs(...)]` attribute on a class.
+- `rquickjs-sys` is now rebuilt when the vendored QuickJS sources change, instead of linking the previously built engine.
 
 ### Security
 

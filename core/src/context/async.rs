@@ -10,10 +10,10 @@ mod future;
 use future::WithFuture;
 
 /// A macro for safely using an asynchronous context while capturing the environment.
-///  
+///
 ///  This macro was used to work around the lack of async closures, with the stabilization of async
 ///  closures this macro is now deprecated.
-///  
+///
 ///  Use the [`AsyncContext::async_with`] function instead.
 ///
 /// # Usage
@@ -40,7 +40,7 @@ use future::WithFuture;
 /// // closure always moves, so create a ref.
 /// let some_var_ref = &mut some_var;
 /// async_with!(ctx => |ctx|{
-///     
+///
 ///     // With the macro you can borrow the environment.
 ///     *some_var_ref += 1;
 ///
@@ -82,6 +82,14 @@ macro_rules! async_with{
 #[cfg_attr(feature = "doc-cfg", doc(cfg(feature = "futures")))]
 #[derive(Clone)]
 pub struct AsyncContext(pub(crate) ContextOwner<AsyncRuntime>);
+
+impl PartialEq for AsyncContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ctx() == other.0.ctx()
+    }
+}
+
+impl Eq for AsyncContext {}
 
 impl AsyncContext {
     /// Create a async context form a raw context pointer.
@@ -222,7 +230,30 @@ mod test {
     use crate::{AsyncContext, AsyncRuntime};
 
     #[tokio::test]
-    async fn base_asyc_context() {
+    async fn context_equality() {
+        let runtime = AsyncRuntime::new().unwrap();
+        let context = AsyncContext::base(&runtime).await.unwrap();
+        let cloned = context.clone();
+        let other = AsyncContext::base(&runtime).await.unwrap();
+        assert!(context == cloned);
+        assert!(context != other);
+        let wrapped = context
+            .with(|ctx| {
+                assert!(context == cloned);
+                let raw = ctx.as_raw();
+                // SAFETY: Duplicate the live context reference under its runtime lock
+                // before transferring that reference to the new handle.
+                unsafe {
+                    crate::qjs::JS_DupContext(raw.as_ptr());
+                    AsyncContext::from_raw(raw, runtime.clone())
+                }
+            })
+            .await;
+        assert!(context == wrapped);
+    }
+
+    #[tokio::test]
+    async fn base_async_context() {
         let rt = AsyncRuntime::new().unwrap();
         let ctx = AsyncContext::builder().build_async(&rt).await.unwrap();
         ctx.async_with(async |ctx| {

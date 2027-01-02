@@ -6,7 +6,9 @@ use crate::{
 };
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
-use syn::{spanned::Spanned, Attribute, Error, ItemFn, ItemMod, Result, UseTree};
+use syn::{
+    parse_quote, spanned::Spanned, Attribute, Error, ItemFn, ItemMod, Meta, Result, UseTree,
+};
 
 mod config;
 mod declare;
@@ -83,6 +85,13 @@ fn parse_item_attrs(attrs: &mut Vec<Attribute>) -> Result<ModuleItemConfig> {
     Ok(config)
 }
 
+fn is_class_attr(attr: &Attribute) -> bool {
+    attr.path()
+        .segments
+        .last()
+        .is_some_and(|x| x.ident == "class")
+}
+
 fn parse_type_attrs(attrs: &mut Vec<Attribute>) -> Result<ModuleTypeConfig> {
     let mut config = ModuleTypeConfig::default();
 
@@ -96,14 +105,8 @@ fn parse_type_attrs(attrs: &mut Vec<Attribute>) -> Result<ModuleTypeConfig> {
             return Ok(true);
         }
 
-        if attr
-            .path()
-            .segments
-            .last()
-            .map(|x| x.ident == "class")
-            .unwrap_or(false)
-        {
-            config.class_macro_name = Some(attr.path().clone());
+        // `#[class]` without arguments doesn't have any options to apply.
+        if is_class_attr(attr) && !matches!(attr.meta, Meta::Path(_)) {
             let options: OptionList<ModuleTypeOption> = attr.parse_args()?;
             for option in options.0.iter() {
                 config.apply(option)
@@ -112,6 +115,13 @@ fn parse_type_attrs(attrs: &mut Vec<Attribute>) -> Result<ModuleTypeConfig> {
 
         Ok(false)
     })?;
+
+    // The `qjs` attribute was removed above, so its options have to be passed to the class macro.
+    if let Some(attr) = attrs.iter_mut().find(|attr| is_class_attr(attr)) {
+        let path = attr.path().clone();
+        let args = config.expand_class_args();
+        attr.meta = parse_quote!(#path(#args));
+    }
 
     Ok(config)
 }
@@ -256,10 +266,6 @@ pub(crate) fn expand(options: OptionList<ModuleOption>, mut item: ItemMod) -> Re
                     continue;
                 }
 
-                if let Some(reexport) = config.reexpand() {
-                    i.attrs.push(reexport);
-                }
-
                 if let syn::Visibility::Public(_) = i.vis {
                     _enums.push((i, config))
                 }
@@ -321,10 +327,6 @@ pub(crate) fn expand(options: OptionList<ModuleOption>, mut item: ItemMod) -> Re
                 let config = parse_type_attrs(&mut i.attrs)?;
                 if config.skip {
                     continue;
-                }
-
-                if let Some(reexport) = config.reexpand() {
-                    i.attrs.push(reexport);
                 }
 
                 if let syn::Visibility::Public(_) = i.vis {
