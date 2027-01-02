@@ -3,22 +3,28 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::{result::Result as StdResult, task::Poll};
+use core::{
+    future::Future,
+    pin::Pin,
+    result::Result as StdResult,
+    task::{ready, Context, Poll},
+};
 #[cfg(feature = "parallel")]
 use std::sync::mpsc::{self, Sender};
 
-use async_lock::Mutex;
-
 use super::{
-    job_error::JobError, opaque::RuntimeOpaque, raw::RawRuntime, schedular::SchedularPoll,
-    spawner::DriveFuture, InterruptHandler, MemoryUsage, PromiseHook, RejectionTracker,
+    job_error::JobError,
+    lock::{TrackedLockArc, TrackedMutex},
+    opaque::RuntimeOpaque,
+    raw::RawRuntime,
+    schedular::{Listener, SchedularPoll},
+    spawner::DriveFuture,
+    InterruptHandler, MemoryUsage, PromiseHook, RejectionTracker,
 };
 use crate::allocator::Allocator;
 #[cfg(feature = "loader")]
 use crate::loader::{Loader, Resolver};
-#[cfg(feature = "parallel")]
-use crate::util::{AssertSendFuture, AssertSyncFuture};
-use crate::{util::ManualPoll, Result};
+use crate::Result;
 
 #[derive(Debug)]
 pub(crate) struct InnerRuntime {
@@ -34,7 +40,7 @@ unsafe impl Send for InnerRuntime {}
 #[cfg_attr(feature = "doc-cfg", doc(cfg(feature = "futures")))]
 #[derive(Clone)]
 pub struct AsyncWeakRuntime {
-    inner: Weak<Mutex<InnerRuntime>>,
+    inner: Weak<TrackedMutex>,
     #[cfg(feature = "parallel")]
     pending_free: Sender<crate::context::owner::OwnedContext>,
 }
@@ -54,7 +60,7 @@ impl AsyncWeakRuntime {
 #[derive(Clone)]
 pub struct AsyncRuntime {
     // use Arc instead of Ref so we can use OwnedLock
-    pub(crate) inner: Arc<Mutex<InnerRuntime>>,
+    pub(crate) inner: Arc<TrackedMutex>,
     #[cfg(feature = "parallel")]
     pub(crate) pending_free: Sender<crate::context::owner::OwnedContext>,
 }
@@ -97,7 +103,7 @@ impl AsyncRuntime {
         }?;
 
         Ok(Self {
-            inner: Arc::new(Mutex::new(InnerRuntime { runtime })),
+            inner: Arc::new(TrackedMutex::new(InnerRuntime { runtime })),
             #[cfg(feature = "parallel")]
             pending_free,
         })
@@ -126,7 +132,7 @@ impl AsyncRuntime {
         }?;
 
         Ok(Self {
-            inner: Arc::new(Mutex::new(InnerRuntime { runtime })),
+            inner: Arc::new(TrackedMutex::new(InnerRuntime { runtime })),
             #[cfg(feature = "parallel")]
             pending_free,
         })
@@ -262,33 +268,36 @@ impl AsyncRuntime {
     /// inside a job is resumed at the failure site.
     #[inline]
     pub async fn idle(&self) -> StdResult<(), JobError> {
-        let lock = self.inner.lock().await;
-        lock.runtime.update_stack_top();
-        lock.runtime.drain_pending_free();
+        IdleFuture::new(self.clone()).await
+    }
 
-        let mut listener = lock.runtime.get_opaque().listen();
-        let f = ManualPoll::new(move |cx| {
-            listener.register(cx);
-            loop {
-                match lock.runtime.execute_pending_job() {
-                    Ok(false) => {}
-                    Ok(true) => continue,
-                    Err(err) => return Poll::Ready(Err(err)),
-                }
+    /// Drop `value` while this runtime is exclusively owned.
+    pub(crate) fn drop_locked<T>(&self, value: T) {
+        if let Some(guard) = self.inner.try_lock() {
+            drop(value);
+            guard.runtime.drain_pending_free();
+            return;
+        }
 
-                match lock.runtime.get_opaque().poll(cx) {
-                    SchedularPoll::ShouldYield => return Poll::Pending,
-                    SchedularPoll::Empty => return Poll::Ready(Ok(())),
-                    SchedularPoll::Pending => return Poll::Pending,
-                    SchedularPoll::PendingProgress => {}
-                }
-            }
-        });
+        // A failed `try_lock` on this thread means the current critical section
+        // already owns the runtime. Drop under that ownership instead of waiting
+        // on a mutex this thread cannot release.
+        #[cfg(not(feature = "parallel"))]
+        {
+            drop(value);
+        }
 
         #[cfg(feature = "parallel")]
-        let f = unsafe { AssertSendFuture::assert(AssertSyncFuture::assert(f)) };
+        {
+            if self.inner.held_by_current_thread() {
+                drop(value);
+                return;
+            }
 
-        f.await
+            let guard = self.inner.lock_blocking();
+            drop(value);
+            guard.runtime.drain_pending_free();
+        }
     }
 
     /// Returns a future that drives futures spawned inside the runtime even when
@@ -301,6 +310,100 @@ impl AsyncRuntime {
         DriveFuture::new(self.weak())
     }
 }
+
+enum IdleState {
+    Initial,
+    Lock {
+        lock_future: Option<TrackedLockArc>,
+        // Here to ensure the lock remains valid.
+        _runtime: AsyncRuntime,
+    },
+}
+
+struct IdleFuture {
+    rt: AsyncRuntime,
+    state: IdleState,
+    listener: Option<Listener>,
+}
+
+impl IdleFuture {
+    fn new(rt: AsyncRuntime) -> Self {
+        Self {
+            rt,
+            state: IdleState::Initial,
+            listener: None,
+        }
+    }
+}
+
+impl Future for IdleFuture {
+    type Output = StdResult<(), JobError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = unsafe { self.get_unchecked_mut() };
+        if let Some(listener) = &mut this.listener {
+            listener.register(cx);
+        }
+
+        loop {
+            let lock = match this.state {
+                IdleState::Initial => {
+                    let lock_future = this.rt.inner.lock_arc();
+                    this.state = IdleState::Lock {
+                        lock_future: Some(lock_future),
+                        _runtime: this.rt.clone(),
+                    };
+                    continue;
+                }
+                IdleState::Lock {
+                    ref mut lock_future,
+                    ..
+                } => {
+                    let res = unsafe {
+                        ready!(Pin::new_unchecked(lock_future.as_mut().unwrap()).poll(cx))
+                    };
+                    *lock_future = None;
+                    res
+                }
+            };
+
+            lock.refresh_owner();
+            lock.runtime.update_stack_top();
+            lock.runtime.drain_pending_free();
+
+            this.listener
+                .get_or_insert_with(|| lock.runtime.get_opaque().listen())
+                .register(cx);
+
+            loop {
+                match lock.runtime.execute_pending_job() {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(err) => {
+                        this.state = IdleState::Initial;
+                        this.listener = None;
+                        return Poll::Ready(Err(err));
+                    }
+                }
+
+                match lock.runtime.get_opaque().poll(cx) {
+                    SchedularPoll::ShouldYield | SchedularPoll::Pending => {
+                        this.state = IdleState::Initial;
+                        return Poll::Pending;
+                    }
+                    SchedularPoll::Empty => {
+                        this.listener = None;
+                        return Poll::Ready(Ok(()));
+                    }
+                    SchedularPoll::PendingProgress => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+unsafe impl Send for IdleFuture {}
 
 #[cfg(test)]
 macro_rules! async_test_case {
@@ -655,5 +758,122 @@ mod test {
 
         fn assert_job_error_is_send<T: Send>() {}
         assert_job_error_is_send::<JobError>();
+    }
+
+    fn poll_once<F: std::future::Future>(
+        future: std::pin::Pin<&mut F>,
+    ) -> std::task::Poll<F::Output> {
+        let waker = futures_rs::task::noop_waker();
+        future.poll(&mut std::task::Context::from_waker(&waker))
+    }
+
+    #[cfg(feature = "parallel")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dropping_suspended_async_with_frees_values_under_the_lock() {
+        let rt = AsyncRuntime::new().unwrap();
+        let ctx = AsyncContext::full(&rt).await.unwrap();
+        ctx.with(|ctx| ctx.eval::<(), _>("globalThis.o = { k: 1 }").unwrap())
+            .await;
+
+        let ctx2 = ctx.clone();
+        let worker = tokio::spawn(async move {
+            for _ in 0..200 {
+                ctx2.with(|ctx| {
+                    let _: Value = ctx
+                        .eval("globalThis.q = []; for (let i = 0; i < 50; i++) q.push({ a: { b: i } }, o, o); 0")
+                        .unwrap();
+                })
+                .await;
+                tokio::task::yield_now().await;
+            }
+        });
+
+        for _ in 0..100 {
+            let fut = ctx.async_with(async |ctx| {
+                let mut values: Vec<Object> = vec![];
+                for _ in 0..20 {
+                    values.push(ctx.globals().get("o").unwrap());
+                    values.push(Object::new(ctx.clone()).unwrap());
+                }
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                drop(values);
+            });
+            let _ = tokio::time::timeout(Duration::from_micros(50), fut).await;
+        }
+
+        worker.await.unwrap();
+        ctx.with(|ctx| {
+            assert_eq!(ctx.eval::<i32, _>("o.k").unwrap(), 1);
+        })
+        .await;
+    }
+
+    #[cfg(feature = "parallel")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_async_with_after_lock_handoff_does_not_deadlock() {
+        let rt = AsyncRuntime::new().unwrap();
+        let ctx = AsyncContext::full(&rt).await.unwrap();
+
+        let entered = std::sync::Arc::new(tokio::sync::Notify::new());
+        let entered_clone = entered.clone();
+        let holder = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                ctx.with(move |_| {
+                    entered_clone.notify_one();
+                    std::thread::sleep(Duration::from_millis(50));
+                })
+                .await;
+            }
+        });
+        entered.notified().await;
+
+        let mut fut = Box::pin(ctx.async_with(async |_ctx| {}));
+        assert!(poll_once(fut.as_mut()).is_pending());
+
+        holder.await.unwrap();
+        // The pending lock future now owns the mutex after the holder released it.
+        drop(fut);
+    }
+
+    #[tokio::test]
+    async fn dropping_suspended_async_with_inside_with_does_not_deadlock() {
+        let rt = AsyncRuntime::new().unwrap();
+        let ctx = AsyncContext::full(&rt).await.unwrap();
+        ctx.with(|ctx| ctx.eval::<(), _>("globalThis.o = { k: 1 }").unwrap())
+            .await;
+
+        let mut fut = Box::pin(ctx.async_with(async |ctx| {
+            let _value: Object = ctx.globals().get("o").unwrap();
+            std::future::pending::<()>().await;
+        }));
+        assert!(poll_once(fut.as_mut()).is_pending());
+
+        ctx.with(|_| {
+            drop(fut);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn dropping_suspended_async_with_while_idle_pending_does_not_deadlock() {
+        let rt = AsyncRuntime::new().unwrap();
+        let ctx = AsyncContext::full(&rt).await.unwrap();
+
+        ctx.async_with(async |ctx| {
+            ctx.spawn(std::future::pending());
+        })
+        .await
+        .unwrap();
+
+        let mut idle = Box::pin(rt.idle());
+        assert!(poll_once(idle.as_mut()).is_pending());
+
+        let mut fut = Box::pin(ctx.async_with(async |_ctx| {
+            std::future::pending::<()>().await;
+        }));
+        assert!(poll_once(fut.as_mut()).is_pending());
+        drop(fut);
+        drop(idle);
     }
 }

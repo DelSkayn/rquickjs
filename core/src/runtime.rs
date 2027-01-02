@@ -9,6 +9,8 @@ pub(crate) mod raw;
 #[cfg(feature = "futures")]
 mod r#async;
 #[cfg(feature = "futures")]
+pub(crate) mod lock;
+#[cfg(feature = "futures")]
 pub(crate) mod schedular;
 #[cfg(feature = "futures")]
 mod spawner;
@@ -21,8 +23,6 @@ use alloc::boxed::Box;
 pub use base::{Runtime, WeakRuntime};
 pub use job_error::JobError;
 
-#[cfg(feature = "futures")]
-pub(crate) use r#async::InnerRuntime;
 #[cfg(feature = "futures")]
 pub use r#async::{AsyncRuntime, AsyncWeakRuntime};
 
