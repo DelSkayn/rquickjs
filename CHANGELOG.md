@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Context-local userdata storage, independent of other contexts and runtime userdata.
+- `PartialEq` and `Eq` for `Runtime` and `AsyncRuntime`
+- `PartialEq` and `Eq` for `Context` and `AsyncContext`
 - Added `Module::load_static` to load `'static` bytecode without requiring QuickJS to copy it.
 - Added `PredefinedAtom::SymbolDispose`, `PredefinedAtom::SymbolAsyncDispose`, `Symbol::dispose` and `Symbol::async_dispose` for the `Symbol.dispose` and `Symbol.asyncDispose` well-known symbols.
 

@@ -59,6 +59,14 @@ pub struct AsyncRuntime {
     pub(crate) pending_free: Sender<crate::context::owner::OwnedContext>,
 }
 
+impl PartialEq for AsyncRuntime {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for AsyncRuntime {}
+
 // Since all functions which use runtime are behind a mutex
 // sending the runtime to other threads should be fine.
 #[cfg(feature = "parallel")]
@@ -349,6 +357,18 @@ mod test {
     use crate::*;
 
     use self::context::EvalOptions;
+
+    #[test]
+    fn runtime_equality_compares_identity() {
+        let runtime = AsyncRuntime::new().unwrap();
+        let cloned = runtime.clone();
+        let other = AsyncRuntime::new().unwrap();
+
+        assert!(runtime == cloned);
+        assert!(cloned == runtime);
+        assert!(runtime != other);
+        assert!(runtime == runtime.weak().try_ref().unwrap());
+    }
 
     async_test_case!(basic => (_rt,ctx){
         ctx.async_with(async |ctx|{

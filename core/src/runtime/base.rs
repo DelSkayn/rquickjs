@@ -40,6 +40,14 @@ pub struct Runtime {
     pub(crate) pending_free: Sender<crate::context::owner::OwnedContext>,
 }
 
+impl PartialEq for Runtime {
+    fn eq(&self, other: &Self) -> bool {
+        Ref::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for Runtime {}
+
 impl Runtime {
     /// Create a new runtime.
     ///
@@ -229,6 +237,19 @@ unsafe impl Sync for WeakRuntime {}
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn runtime_equality_compares_identity() {
+        let runtime = Runtime::new().unwrap();
+        let cloned = runtime.clone();
+        let other = Runtime::new().unwrap();
+
+        assert!(runtime == cloned);
+        assert!(cloned == runtime);
+        assert!(runtime != other);
+        assert!(runtime == runtime.weak().try_ref().unwrap());
+    }
+
     #[test]
     fn base_runtime() {
         let rt = Runtime::new().unwrap();

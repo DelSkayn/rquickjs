@@ -8,6 +8,14 @@ use core::{mem, ptr::NonNull};
 #[derive(Clone)]
 pub struct Context(pub(crate) ContextOwner<Runtime>);
 
+impl PartialEq for Context {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ctx() == other.0.ctx()
+    }
+}
+
+impl Eq for Context {}
+
 impl Context {
     /// Create a unused context from a raw context pointer.
     ///
@@ -108,6 +116,27 @@ unsafe impl Sync for Context {}
 mod test {
     use super::*;
     use crate::*;
+
+    #[test]
+    fn context_equality() {
+        let runtime = Runtime::new().unwrap();
+        let context = Context::base(&runtime).unwrap();
+        let cloned = context.clone();
+        let other = Context::base(&runtime).unwrap();
+        assert!(context == cloned);
+        assert!(context != other);
+        let wrapped = context.with(|ctx| {
+            assert!(context == cloned);
+            let raw = ctx.as_raw();
+            // SAFETY: Duplicate the live context reference under its runtime lock
+            // before transferring that reference to the new handle.
+            unsafe {
+                qjs::JS_DupContext(raw.as_ptr());
+                Context::from_raw(raw, runtime.clone())
+            }
+        });
+        assert!(context == wrapped);
+    }
 
     #[test]
     fn basic() {
