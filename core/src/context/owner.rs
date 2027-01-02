@@ -104,8 +104,7 @@ impl DropContext for crate::AsyncRuntime {
             None => {
                 #[cfg(not(feature = "parallel"))]
                 {
-                    // `RefCell` is neither `Send` nor `Sync`, so a failed
-                    // `try_borrow_mut` is always this same thread and freeing
+                    // A failed `try_lock` is always this same thread and freeing
                     // directly is safe.
                     mem::drop(ctx);
                     return;

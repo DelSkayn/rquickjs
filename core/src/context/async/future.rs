@@ -7,14 +7,12 @@ use core::{
     task::{ready, Context, Poll},
 };
 
-use async_lock::futures::Lock;
-
 use crate::{
     markers::ParallelSend,
     runtime::{
         job_error::JobError,
+        lock::TrackedLock,
         schedular::{Listener, SchedularPoll},
-        InnerRuntime,
     },
     AsyncContext, Ctx,
 };
@@ -28,7 +26,7 @@ pub struct WithFuture<'a, F, R> {
 
 enum LockState<'a> {
     Initial,
-    Pending(ManuallyDrop<Lock<'a, InnerRuntime>>),
+    Pending(ManuallyDrop<TrackedLock<'a>>),
 }
 
 impl<'a> Drop for LockState<'a> {
@@ -180,6 +178,24 @@ where
         mem::drop(lock);
 
         res
+    }
+}
+
+impl<F, R> Drop for WithFuture<'_, F, R> {
+    fn drop(&mut self) {
+        // Cancel an in-flight lock future first. After a waiter handoff that
+        // future already owns the mutex, even if it has not been polled to
+        // completion. Trying to acquire the lock below while it is still alive
+        // would deadlock.
+        self.lock_state = LockState::Initial;
+
+        let state = mem::replace(&mut self.state, WithFutureState::Done);
+        if matches!(state, WithFutureState::Done) {
+            return;
+        }
+        // The user future may hold JavaScript values. Those values must be
+        // released while this runtime is exclusively owned.
+        self.context.runtime().drop_locked(state);
     }
 }
 

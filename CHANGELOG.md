@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The macros now strip the `r#` of raw identifiers from JavaScript names, so a field `r#type` is the property `type`. The macros also no longer panic on module functions and classes with a raw identifier.
 - `#[module]` now accepts types with a `#[class]` attribute without arguments, and no longer ignores the options of a separate `#[qjs(...)]` attribute on a class.
 - `rquickjs-sys` is now rebuilt when the vendored QuickJS sources change, instead of linking the previously built engine.
+- Dropping a suspended `AsyncContext::async_with` future now releases its JavaScript values while the runtime is exclusively owned.
 
 ### Security
 

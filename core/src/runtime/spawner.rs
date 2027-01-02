@@ -1,7 +1,8 @@
 use super::{
     job_error::JobError,
+    lock::TrackedLockArc,
     schedular::{Listener, Schedular, SchedularPoll},
-    AsyncWeakRuntime, InnerRuntime,
+    AsyncWeakRuntime,
 };
 use crate::AsyncRuntime;
 use core::{
@@ -10,8 +11,6 @@ use core::{
     result::Result as StdResult,
     task::{ready, Context, Poll},
 };
-
-use async_lock::futures::LockArc;
 
 /// A structure to hold futures spawned inside the runtime.
 pub struct Spawner {
@@ -48,7 +47,7 @@ impl Spawner {
 enum DriveFutureState {
     Initial,
     Lock {
-        lock_future: Option<LockArc<InnerRuntime>>,
+        lock_future: Option<TrackedLockArc>,
         // Here to ensure the lock remains valid.
         _runtime: AsyncRuntime,
     },
@@ -113,6 +112,7 @@ impl Future for DriveFuture {
                 }
             };
 
+            lock.refresh_owner();
             lock.runtime.update_stack_top();
 
             this.listener
