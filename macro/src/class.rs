@@ -10,7 +10,7 @@ use syn::{
 
 use crate::{
     attrs::{take_attributes, FlagOption, OptionList, ValueOption},
-    common::{add_js_lifetime, crate_ident, kw, Case},
+    common::{add_js_lifetime, crate_ident, ident_name, kw, Case},
     fields::Fields,
 };
 
@@ -257,7 +257,7 @@ impl Class {
         self.config()
             .rename
             .clone()
-            .unwrap_or_else(|| self.ident().to_string())
+            .unwrap_or_else(|| ident_name(self.ident()))
     }
 
     pub fn mutability(&self) -> TokenStream {
